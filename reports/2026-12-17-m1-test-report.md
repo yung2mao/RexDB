@@ -289,3 +289,115 @@ bench 前后对比：
 - 采样间隔越短，偏差越大（1 秒采样下每页约 17 分钟，1 分钟采样下约 17 小时）。
 
 这是压缩比与页级剪枝粒度之间的取舍，需要决定：保持现状、改回 128、或改为按时间跨度（而非行数）限制页大小。
+
+> 复测时确认：`min_aligned_page_rows` 仍为 1024（`writer.rs:41`），此项尚未处理。
+
+---
+
+## 11. M2 测试记录（2026-12-17）
+
+### 11.1 结果
+
+`cargo test --workspace`：**16 个测试全部通过**，0 编译警告，`rexdb-storage` 全部 4 个测试合计 0.10 秒。
+
+| crate | 行数 | 测试 | 结果 |
+|---|---|---|---|
+| `rexdb-common` | 382 | 1 | 通过 |
+| `rexdb-encoding` | 915 | 8 | 通过 |
+| `rexdb-file` | 1,814（含 example） | 2 | 通过 |
+| `rexdb-schema`（新） | 428 | 1 | 通过 |
+| `rexdb-storage`（新） | 1,853 | 4 | 通过 |
+
+`rexdb-storage` 的 4 个测试：
+
+| 测试 | 验证内容 |
+|---|---|
+| `test_m2_write_unseq_flush_and_rollups` | 写入 → 刷盘为 `.rxf` → 磁盘读回 360 行、LAST、15m / 1h Rollup |
+| `test_m2_crash_recovery_torn_wal_and_orphan_cleanup` | 残留 `.tmp` 文件清理，WAL 重放恢复 100 行 |
+| `test_m2_memory_bounded_auto_flush` | 256 **KB** 预算下写 10,000 行，自动刷盘，无 OOM |
+| `test_m2_disk_readonly_and_clock_skew_guard` | 时钟偏移拒绝 1970 时间戳；ReadOnly 模式拒写但仍可读 |
+
+### 11.2 已实现
+
+- `rexdb-schema`：`SchemaCatalog`（模板注册、设备注册、按路径 / ID 查询）、`DeviceTemplate`（二进制编解码）、LRU 缓存。
+- `rexdb-storage`：`WalManager`（分段、轮转、重放、清理，容忍尾部撕裂写）、`Manifest`（`VersionEdit` 提交、孤儿文件清理）、`ShardedMemTable`（顺序 / 乱序双轨、75% 水位自动刷盘）、`RexEngine`（`write_batch` / `flush` / `query_last` / `query_range` / `query_rollup`）、`DiskMode`、`ClockSkewConfig`。
+
+### 11.3 对照架构文档 M2 验收项
+
+M2 验收（`docs/ARCHITECTURE.md` 第 13 节）：完成 `rexdb-schema` 与 `rexdb-storage`，在 **256MB 内存硬上限**下完成**高并发写入、三级内存背压、磁盘降级保护**与崩溃恢复验证。
+
+| 验收项 | 状态 | 依据 |
+|---|---|---|
+| Group Commit WAL | 只有普通 WAL | `group_commit` 仅出现在 `engine.rs:54` 的注释中，WAL 接口是单批 `append_batch` |
+| MANIFEST | 已完成 | `manifest.rs` |
+| 分片压缩 MemTable | 已完成 | `memtable.rs`，分片数可配 |
+| 顺序 / 乱序分离刷盘 | 已完成 | 有测试覆盖 |
+| 基础范围查与最新点查 | 已完成 | `query_range` / `query_last`，有测试覆盖 |
+| 崩溃恢复 | 已完成 | 有测试覆盖 |
+| 树形路径元数据 | 已完成 | `register_device(id, tpl, "root.st1.inv01")` |
+| 表模型（TAG / FIELD） | 未开始 | `rexdb-schema` 公开接口中没有表相关 API |
+| AuthStore、Schema WAL | 未确认 | 未见 `AuthStore` |
+| 256MB 内存硬上限验证 | 规模不同 | 测试用的是 256 KB 预算 + 1 万行，验证了机制；没有 256MB 规模、百万级测点的验证，也没有测实际进程 RSS |
+| 高并发写入 | **无测试** | 全部 16 个测试都是单线程，`rexdb-storage` 中没有 `thread::spawn` |
+| 三级内存背压（75% / 90% / 95%） | **只接了第一级** | `rexdb-common` 定义了 4 个水位并有单元测试；`rexdb-storage` 只在 75% 时自动刷盘，`Throttle90` 和 `CircuitBreak95` 在 `rexdb-common` 之外没有任何引用 |
+| 磁盘降级保护 | **只有手动开关** | `DiskMode` 定义了 Normal / Degraded / ReadOnly 三档，但没有任何磁盘剩余空间检测，只能由外部调用 `set_disk_mode`；测试里是手动切到 ReadOnly |
+| 时钟偏移护栏 | 已完成，默认关闭 | `ClockSkewConfig::default().enabled = false` |
+
+### 11.4 仓库状态
+
+仓库已初始化 git。M1 已提交为 `0e1705e`。`rexdb-schema`、`rexdb-storage` 两个目录未跟踪，`Cargo.toml` 有未提交修改。
+
+---
+
+## 12. M2 复测记录（2026-12-17 10:23 代码修改后）
+
+### 12.1 结果
+
+`cargo test --workspace`：**20 个测试全部通过**，0 编译警告，`rexdb-storage` 7 个测试合计 0.10 秒。
+
+| crate | 测试 | 较上次 |
+|---|---|---|
+| `rexdb-common` | 1 | 不变 |
+| `rexdb-encoding` | 8 | 不变 |
+| `rexdb-file` | 2 | 不变 |
+| `rexdb-schema` | 2 | +1（`test_table_model_tags_and_recovery`） |
+| `rexdb-storage` | 7 | +3（并发写入、三级背压、磁盘探测） |
+
+### 12.2 第 11.3 节缺口的处理情况
+
+| 验收项 | 上次状态 | 本次状态 | 说明 |
+|---|---|---|---|
+| Group Commit WAL | 仅注释 | **已实现** | `GroupCommitWal`：专用提交线程 + channel，多线程共享一次 fsync（`wal.rs:48`） |
+| 高并发写入 | 无测试 | **有测试，规模小** | 8 个写线程 × 25 批 × 20 行 + 1 个并发读线程（`engine.rs:797`） |
+| 三级内存背压 | 只接 75% | **已接入引擎** | 75% 刷盘、90% 循环等待 2ms、95% 拒绝读写（`engine.rs:278`、`engine.rs:310`） |
+| 磁盘降级保护 | 手动开关 | **已自动探测** | `write_batch` 每次调用 `disk_mode()`，默认开启探测，5 秒间隔（`guard.rs:23`） |
+| 表模型（TAG / FIELD） | 未开始 | **已实现** | `register_table` / `register_table_device` / `query_devices_by_tag`，有恢复测试 |
+| 256MB 内存硬上限验证 | 规模不同 | 未变 | 背压测试用 1000 字节预算；自动刷盘测试用 256 KB |
+| AuthStore | 未找到 | 仍未找到 | 架构文档第 12 节列为 `rexdb-schema` 的职责 |
+
+### 12.3 测试强度备注
+
+以下三项测试通过，但断言不能完全证明测试名所述内容：
+
+1. **并发测试没有证明“合并”确实发生。** 断言是 `total_fsyncs <= total_batches`（`engine.rs:854`），200 批、200 次 fsync 也能通过。要证明合并，应断言 `total_fsyncs < total_batches`，并打印两者比值。
+2. **90% 节流路径没有被单独断言。** 背压测试直接把水位推到 96%（熔断档），验证了拒绝和恢复；90% 档“等待后继续”的循环（`engine.rs:283`）没有对应断言。
+3. **磁盘降级的引擎级行为没有端到端测试。** 测试分两段：真实 OS 探测返回有效数值；阈值判定用构造的 100 GB 数据验证三档切换。没有测试“磁盘真的变满时 `write_batch` 被拒绝”。
+
+### 12.4 仍未处理
+
+- `min_aligned_page_rows` 仍为 1024（`writer.rs:41`），见第 10.4 节。
+- 没有 256MB 规模、百万级测点的验证，也没有进程 RSS 测量。
+
+---
+
+## 13. Linux 主机测试（2026-12-17）
+
+在 `192.168.20.200`（CentOS 7）上按 `docs/LINUX_TEST_PLAN.md` 执行了两轮，完整报告见 `reports/2026-12-17-linux-m2-test-report.md`。
+
+| 轮次 | 编译警告 | 全量测试 | 3 轮稳定性 | 能源基准 | 未达标项 |
+|---|---|---|---|---|---|
+| 首轮 | 1 warning | 20/20 | 6/6 | 通过 | 编译警告 |
+| 第一次复测 | 0 | **19/20** | 6/6 | 通过 | `test_m2_three_tier_memory_backpressure` |
+| 第二次复测 | 0 | 20/20 | 6/6 | 通过 | **无，PASS** |
+
+复测失败的测试是这次修改新引入的，Windows 上同样失败（`engine.rs:943`，`MemoryLimitExceeded { requested: 360, available: 336 }`）：新增的 90% 节流阶段往 MemTable 留下 64 字节，第三阶段预留内存时没有把它算进去。原因分析和修法建议见 Linux 报告 7.3 节。该测试已在第二次复测前修复（90% 节流阶段后加 `engine.flush()`），Linux 与 Windows 均为 20/20，详见 Linux 报告第 8 节。

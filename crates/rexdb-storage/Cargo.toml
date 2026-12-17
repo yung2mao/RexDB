@@ -1,0 +1,11 @@
+[package]
+name = "rexdb-storage"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rexdb-common.workspace = true
+rexdb-file.workspace = true
+rexdb-schema.workspace = true
+crc32fast.workspace = true

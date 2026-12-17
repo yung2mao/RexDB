@@ -71,6 +71,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "rexdb-schema"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "rexdb-common",
+]
+
+[[package]]
+name = "rexdb-storage"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "rexdb-common",
+ "rexdb-file",
+ "rexdb-schema",
+]
+
+[[package]]
 name = "serde"
 version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"

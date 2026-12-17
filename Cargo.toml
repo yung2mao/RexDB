@@ -4,6 +4,8 @@ members = [
     "crates/rexdb-common",
     "crates/rexdb-encoding",
     "crates/rexdb-file",
+    "crates/rexdb-schema",
+    "crates/rexdb-storage",
 ]
 
 [workspace.package]
@@ -18,6 +20,8 @@ lz4_flex = "0.11"
 serde = { version = "1.0", features = ["derive"] }
 rexdb-common = { path = "crates/rexdb-common" }
 rexdb-encoding = { path = "crates/rexdb-encoding" }
+rexdb-file = { path = "crates/rexdb-file" }
+rexdb-schema = { path = "crates/rexdb-schema" }
 
 [profile.release]
 opt-level = 3

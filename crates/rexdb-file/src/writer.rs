@@ -380,6 +380,12 @@ impl RxfWriter {
         file.sync_all()?;
         drop(file);
         fs::rename(&self.tmp_path, &self.final_path)?;
+        #[cfg(unix)]
+        if let Some(parent) = self.final_path.parent() {
+            if let Ok(dir_file) = std::fs::File::open(parent) {
+                let _ = dir_file.sync_all();
+            }
+        }
 
         Ok(RxfWriteStats {
             raw_binary_bytes: self.raw_binary_bytes,

@@ -1,0 +1,9 @@
+[package]
+name = "rexdb-schema"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rexdb-common.workspace = true
+crc32fast.workspace = true
