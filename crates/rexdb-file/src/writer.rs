@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 use rexdb_common::{ColumnId, DeviceId, Result, RexError, Timestamp};
@@ -76,18 +76,33 @@ impl RxfWriteStats {
 
 pub struct RxfWriter {
     tmp_path: PathBuf,
+    rollup_tmp_path: PathBuf,
     final_path: PathBuf,
-    writer: BufWriter<File>,
+    writer: Option<BufWriter<File>>,
+    rollup_writer: Option<BufWriter<File>>,
+    rollup_bytes_written: u64,
     options: RxfWriteOptions,
     offset: u64,
     min_time: Timestamp,
     max_time: Timestamp,
     devices_seen: HashSet<DeviceId>,
     chunks: Vec<ChunkMeta>,
-    rollups_pending: Vec<(DeviceId, ColumnId, RollupGranularity, Vec<RollupBucket>)>,
+    rollup_metas: Vec<RollupMeta>,
     raw_binary_bytes: usize,
     data_region_bytes: usize,
     total_points: usize,
+    finished: bool,
+}
+
+impl Drop for RxfWriter {
+    fn drop(&mut self) {
+        if !self.finished {
+            drop(self.rollup_writer.take());
+            drop(self.writer.take());
+            let _ = fs::remove_file(&self.rollup_tmp_path);
+            let _ = fs::remove_file(&self.tmp_path);
+        }
+    }
 }
 
 impl RxfWriter {
@@ -97,6 +112,10 @@ impl RxfWriter {
         let mut tmp_os = final_path.as_os_str().to_os_string();
         tmp_os.push(".tmp");
         let tmp_path = PathBuf::from(tmp_os);
+
+        let mut rollup_os = final_path.as_os_str().to_os_string();
+        rollup_os.push(".rollup.tmp");
+        let rollup_tmp_path = PathBuf::from(rollup_os);
 
         if let Some(parent) = final_path.parent() {
             if !parent.as_os_str().is_empty() {
@@ -112,18 +131,22 @@ impl RxfWriter {
 
         Ok(Self {
             tmp_path,
+            rollup_tmp_path,
             final_path,
-            writer,
+            writer: Some(writer),
+            rollup_writer: None,
+            rollup_bytes_written: 0,
             options,
             offset: header_bytes.len() as u64,
             min_time: i64::MAX,
             max_time: i64::MIN,
             devices_seen: HashSet::new(),
             chunks: Vec::new(),
-            rollups_pending: Vec::new(),
+            rollup_metas: Vec::new(),
             raw_binary_bytes: 0,
             data_region_bytes: 0,
             total_points: 0,
+            finished: false,
         })
     }
 
@@ -213,7 +236,7 @@ impl RxfWriter {
                 stats: chunk_stats,
             });
 
-            // Compute in-flight 1m and 15m rollups for numeric columns (zero extra read)
+            // Compute and immediately stream-spill compressed 1m & 15m rollups (O(1) RAM)
             if self.options.enable_rollups && col_data.is_numeric() {
                 let r1m = build_rollups(
                     &batch.timestamps,
@@ -226,18 +249,18 @@ impl RxfWriter {
                     RollupGranularity::FifteenMin.as_ms(),
                     self.options.tz_offset_ms,
                 );
-                self.rollups_pending.push((
+                self.append_rollup_block(
                     batch.device_id,
                     *col_id,
                     RollupGranularity::OneMin,
-                    r1m,
-                ));
-                self.rollups_pending.push((
+                    &r1m,
+                )?;
+                self.append_rollup_block(
                     batch.device_id,
                     *col_id,
                     RollupGranularity::FifteenMin,
-                    r15m,
-                ));
+                    &r15m,
+                )?;
             }
         }
 
@@ -291,43 +314,69 @@ impl RxfWriter {
         hdr[8..12].copy_from_slice(&(payload.len() as u32).to_le_bytes());
         hdr[12..16].copy_from_slice(&crc.to_le_bytes());
 
-        self.writer.write_all(&hdr)?;
-        self.writer.write_all(&stats.to_bytes())?;
-        self.writer.write_all(payload)?;
+        let w = self.writer.as_mut().expect("RxfWriter active");
+        w.write_all(&hdr)?;
+        w.write_all(&stats.to_bytes())?;
+        w.write_all(payload)?;
         self.offset += (16 + crate::format::PAGE_STATS_SIZE + payload.len()) as u64;
+        Ok(())
+    }
+
+    fn append_rollup_block(
+        &mut self,
+        device_id: DeviceId,
+        col_id: ColumnId,
+        gran: RollupGranularity,
+        buckets: &[RollupBucket],
+    ) -> Result<()> {
+        if self.rollup_writer.is_none() {
+            let rf = File::create(&self.rollup_tmp_path)?;
+            self.rollup_writer = Some(BufWriter::with_capacity(64 * 1024, rf));
+        }
+        let columnar_encoded = encode_rollup_buckets_columnar(buckets);
+        let compressed = compress_block(&columnar_encoded, self.options.compression);
+        let crc = crc32fast::hash(&compressed);
+        let rel_offset = self.rollup_bytes_written;
+
+        let mut hdr = [0u8; 12];
+        hdr[0..4].copy_from_slice(&(buckets.len() as u32).to_le_bytes());
+        hdr[4] = self.options.compression as u8;
+        hdr[8..12].copy_from_slice(&crc.to_le_bytes());
+        let rw = self.rollup_writer.as_mut().unwrap();
+        rw.write_all(&hdr)?;
+        rw.write_all(&compressed)?;
+
+        let entry_len = (12 + compressed.len()) as u64;
+        self.rollup_bytes_written += entry_len;
+        self.rollup_metas.push(RollupMeta {
+            device_id,
+            col_id,
+            granularity_ms: gran.as_ms(),
+            offset: rel_offset,
+            length: entry_len,
+            bucket_count: buckets.len() as u32,
+        });
         Ok(())
     }
 
     /// Writes columnar `RollupRegion`, `IndexRegion`, and 64B `FileFooter`, fsyncs, and atomically renames `.tmp` -> `.rxf`.
     pub fn finish(mut self) -> Result<RxfWriteStats> {
-        // 1. Write RollupRegion using columnar SoA encoding + LZ4
+        // 1. Stream-copy compressed RollupRegion from temporary sidecar into .rxf.tmp
         let rollup_start = self.offset;
-        let mut rollup_metas = Vec::with_capacity(self.rollups_pending.len());
-        for (device_id, col_id, gran, buckets) in &self.rollups_pending {
-            let columnar_encoded = encode_rollup_buckets_columnar(buckets);
-            let compressed = compress_block(&columnar_encoded, self.options.compression);
-            let crc = crc32fast::hash(&compressed);
-            let entry_offset = self.offset;
-
-            let mut hdr = [0u8; 12];
-            hdr[0..4].copy_from_slice(&(buckets.len() as u32).to_le_bytes());
-            hdr[4] = self.options.compression as u8;
-            hdr[8..12].copy_from_slice(&crc.to_le_bytes());
-            self.writer.write_all(&hdr)?;
-            self.writer.write_all(&compressed)?;
-            let entry_len = (12 + compressed.len()) as u64;
-            self.offset += entry_len;
-
-            rollup_metas.push(RollupMeta {
-                device_id: *device_id,
-                col_id: *col_id,
-                granularity_ms: gran.as_ms(),
-                offset: entry_offset,
-                length: entry_len,
-                bucket_count: buckets.len() as u32,
-            });
+        if let Some(mut rw) = self.rollup_writer.take() {
+            rw.flush()?;
+            drop(rw);
+            let mut rollup_in = File::open(&self.rollup_tmp_path)?;
+            let w = self.writer.as_mut().expect("RxfWriter active");
+            io::copy(&mut rollup_in, w)?;
+            drop(rollup_in);
+            let _ = fs::remove_file(&self.rollup_tmp_path);
+            self.offset += self.rollup_bytes_written;
         }
-        let rollup_region_bytes = (self.offset - rollup_start) as usize;
+        for r in &mut self.rollup_metas {
+            r.offset += rollup_start;
+        }
+        let rollup_region_bytes = self.rollup_bytes_written as usize;
 
         // 2. Write IndexRegion (compressed ChunkMeta + RollupMeta table)
         let index_offset = self.offset;
@@ -345,8 +394,8 @@ impl RxfWriter {
             idx_raw.extend_from_slice(&c.page_count.to_le_bytes());
             idx_raw.extend_from_slice(&c.stats.to_bytes());
         }
-        idx_raw.extend_from_slice(&(rollup_metas.len() as u32).to_le_bytes());
-        for r in &rollup_metas {
+        idx_raw.extend_from_slice(&(self.rollup_metas.len() as u32).to_le_bytes());
+        for r in &self.rollup_metas {
             idx_raw.extend_from_slice(&r.device_id.to_le_bytes());
             idx_raw.extend_from_slice(&r.col_id.to_le_bytes());
             idx_raw.extend_from_slice(&r.granularity_ms.to_le_bytes());
@@ -356,8 +405,11 @@ impl RxfWriter {
         }
         let idx_compressed = compress_block(&idx_raw, CompressionType::Lz4);
         let idx_crc = crc32fast::hash(&idx_compressed);
-        self.writer.write_all(&idx_crc.to_le_bytes())?;
-        self.writer.write_all(&idx_compressed)?;
+        {
+            let w = self.writer.as_mut().expect("RxfWriter active");
+            w.write_all(&idx_crc.to_le_bytes())?;
+            w.write_all(&idx_compressed)?;
+        }
         let index_len = (4 + idx_compressed.len()) as u64;
         self.offset += index_len;
 
@@ -372,14 +424,23 @@ impl RxfWriter {
             flags: 0,
         };
         let footer_bytes = footer.to_bytes();
-        self.writer.write_all(&footer_bytes)?;
+        {
+            let w = self.writer.as_mut().expect("RxfWriter active");
+            w.write_all(&footer_bytes)?;
+        }
         self.offset += footer_bytes.len() as u64;
 
         // Flush, fsync, and atomically rename .tmp -> .rxf
-        let file = self.writer.into_inner().map_err(|e| e.into_error())?;
+        let file = self
+            .writer
+            .take()
+            .expect("RxfWriter active")
+            .into_inner()
+            .map_err(|e| e.into_error())?;
         file.sync_all()?;
         drop(file);
         fs::rename(&self.tmp_path, &self.final_path)?;
+        self.finished = true;
         #[cfg(unix)]
         if let Some(parent) = self.final_path.parent() {
             if let Ok(dir_file) = std::fs::File::open(parent) {

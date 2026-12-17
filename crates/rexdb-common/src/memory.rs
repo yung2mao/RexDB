@@ -1,8 +1,110 @@
+use std::alloc::{GlobalAlloc, Layout, System};
 use std::fmt;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::error::{Result, RexError};
+
+static GLOBAL_ALLOC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static GLOBAL_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
+static GLOBAL_PEAK_ALLOCATED_BYTES: AtomicUsize = AtomicUsize::new(0);
+
+/// Zero-dependency process-wide heap tracking allocator wrapping `std::alloc::System`.
+/// Install via `#[global_allocator] static ALLOC: TrackingAllocator = TrackingAllocator;`
+/// in binaries to enable real process-heap RSS backstop in `GlobalMemoryPool::watermark_level()`.
+pub struct TrackingAllocator;
+
+#[inline]
+fn record_alloc(bytes: usize) {
+    GLOBAL_ALLOC_ACTIVE.store(true, Ordering::Relaxed);
+    let cur = GLOBAL_ALLOCATED_BYTES.fetch_add(bytes, Ordering::Relaxed) + bytes;
+    let mut peak = GLOBAL_PEAK_ALLOCATED_BYTES.load(Ordering::Relaxed);
+    while cur > peak {
+        match GLOBAL_PEAK_ALLOCATED_BYTES.compare_exchange_weak(
+            peak,
+            cur,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => peak = actual,
+        }
+    }
+}
+
+#[inline]
+fn record_dealloc(bytes: usize) {
+    let mut cur = GLOBAL_ALLOCATED_BYTES.load(Ordering::Relaxed);
+    loop {
+        let next = cur.saturating_sub(bytes);
+        match GLOBAL_ALLOCATED_BYTES.compare_exchange_weak(
+            cur,
+            next,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => break,
+            Err(actual) => cur = actual,
+        }
+    }
+}
+
+unsafe impl GlobalAlloc for TrackingAllocator {
+    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        let ptr = System.alloc(layout);
+        if !ptr.is_null() {
+            record_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        System.dealloc(ptr, layout);
+        record_dealloc(layout.size());
+    }
+
+    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        let ptr = System.alloc_zeroed(layout);
+        if !ptr.is_null() {
+            record_alloc(layout.size());
+        }
+        ptr
+    }
+
+    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        let new_ptr = System.realloc(ptr, layout, new_size);
+        if !new_ptr.is_null() {
+            let old_size = layout.size();
+            if new_size >= old_size {
+                record_alloc(new_size - old_size);
+            } else {
+                record_dealloc(old_size - new_size);
+            }
+        }
+        new_ptr
+    }
+}
+
+/// Current live heap bytes tracked by `TrackingAllocator` (0 if not installed).
+pub fn global_allocated_bytes() -> usize {
+    GLOBAL_ALLOCATED_BYTES.load(Ordering::Relaxed)
+}
+
+/// Peak live heap bytes observed by `TrackingAllocator`.
+pub fn global_peak_allocated_bytes() -> usize {
+    GLOBAL_PEAK_ALLOCATED_BYTES.load(Ordering::Relaxed)
+}
+
+/// Resets peak counter to the current live allocation value.
+pub fn reset_global_peak_allocated_bytes() {
+    let cur = GLOBAL_ALLOCATED_BYTES.load(Ordering::Relaxed);
+    GLOBAL_PEAK_ALLOCATED_BYTES.store(cur, Ordering::Relaxed);
+}
+
+/// Returns `true` if `TrackingAllocator` has been invoked as `#[global_allocator]`.
+pub fn global_allocator_active() -> bool {
+    GLOBAL_ALLOC_ACTIVE.load(Ordering::Relaxed)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MemoryPoolKind {
@@ -113,8 +215,20 @@ impl GlobalMemoryPool {
         self.pool_limits[kind as usize]
     }
 
+    /// Effective memory usage: takes `max(tracked_pool_bytes, global_allocated_bytes)`
+    /// when `TrackingAllocator` is installed as `#[global_allocator]`, providing a true
+    /// process-wide heap backstop for watermark decisions.
+    pub fn effective_used_bytes(&self) -> usize {
+        let tracked = self.total_used_bytes();
+        if global_allocator_active() {
+            tracked.max(global_allocated_bytes())
+        } else {
+            tracked
+        }
+    }
+
     pub fn watermark_level(&self) -> WatermarkLevel {
-        let used = self.total_used_bytes();
+        let used = self.effective_used_bytes();
         let max = self.config.max_memory_bytes.max(1);
         let pct = (used as f64) / (max as f64);
         if pct >= 0.95 {
@@ -256,5 +370,21 @@ mod tests {
         drop(r3);
         assert_eq!(pool.total_used_bytes(), 0);
         assert_eq!(pool.watermark_level(), WatermarkLevel::Normal);
+    }
+
+    #[test]
+    fn test_tracking_allocator_live_and_peak_counters() {
+        let alloc = TrackingAllocator;
+        let layout = Layout::from_size_align(128, 8).unwrap();
+        let before = global_allocated_bytes();
+        unsafe {
+            let ptr = alloc.alloc(layout);
+            assert!(!ptr.is_null());
+            assert!(global_allocator_active());
+            assert!(global_allocated_bytes() >= before + 128);
+            assert!(global_peak_allocated_bytes() >= before + 128);
+            alloc.dealloc(ptr, layout);
+        }
+        assert_eq!(global_allocated_bytes(), before);
     }
 }

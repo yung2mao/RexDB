@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rexdb_common::{
-    ColumnId, ColumnSchema, DeviceId, GlobalMemoryPool, MemoryPoolConfig, MemoryPoolKind, Result,
-    RexError, TableId, Timestamp, WatermarkLevel,
+    ColumnId, ColumnSchema, DeviceId, GlobalMemoryPool, MemoryPoolConfig, Result, RexError,
+    TableId, Timestamp, WatermarkLevel,
 };
 use rexdb_file::format::{align_bucket, merge_rollup_buckets};
 use rexdb_file::{
@@ -529,18 +529,13 @@ impl RexEngine {
 
         let mut stats = CompactionStats::default();
         for task in tasks {
-            let comp_limit = self.memory_pool.pool_limit_bytes(MemoryPoolKind::Compaction);
-            let reserve_bytes = (comp_limit / 4).max(1).min(64 * 1024);
-            let _comp_res = self
-                .memory_pool
-                .try_reserve(MemoryPoolKind::Compaction, reserve_bytes)?;
-
             let new_file_id = self.manifest.lock().unwrap().allocate_file_id();
-            let (new_meta_opt, dropped) = execute_compaction_task(
+            let (new_meta_opt, dropped, task_peak_bytes) = execute_compaction_task(
                 &self.rxf_root,
                 &task,
                 new_file_id,
                 self.config.rxf_options.clone(),
+                &self.memory_pool,
                 |dev_id, col_id, ts| {
                     if let Some(&tid) = dev_tables.get(&dev_id) {
                         if let Some(&wm) = watermarks.get(&tid) {
@@ -576,6 +571,7 @@ impl RexEngine {
             }
             stats.input_files += task.input_files.len();
             stats.rows_dropped += dropped;
+            stats.peak_memory_bytes = stats.peak_memory_bytes.max(task_peak_bytes);
         }
 
         let min_active = self
@@ -674,11 +670,12 @@ impl RexEngine {
                 input_files: vec![f.clone()],
             };
             let new_file_id = self.manifest.lock().unwrap().allocate_file_id();
-            let (new_meta_opt, dropped) = execute_compaction_task(
+            let (new_meta_opt, dropped, _) = execute_compaction_task(
                 &self.rxf_root,
                 &task,
                 new_file_id,
                 self.config.rxf_options.clone(),
+                &self.memory_pool,
                 |dev_id, col_id, ts| {
                     if let Some(&cutoff) = dev_cutoffs.get(&dev_id) {
                         if ts <= cutoff {
@@ -1061,7 +1058,7 @@ mod tests {
     #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
     use crate::guard::query_os_disk_space;
     use crate::guard::DiskSpaceInfo;
-    use rexdb_common::DataType;
+    use rexdb_common::{DataType, MemoryPoolKind};
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::sync::Barrier;
@@ -1769,5 +1766,134 @@ mod tests {
             .is_err());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m4_repair_verify_all_files_and_corruption_detection() {
+        let dir = std::env::temp_dir().join("rexdb_m4_repair_verify");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+        engine
+            .write_batch(
+                "root.st1.inv01",
+                vec![base_ts, base_ts + 5_000],
+                vec![
+                    (0, ColumnData::Float64(vec![10.0, 20.0])),
+                    (1, ColumnData::Float64(vec![100.0, 105.0])),
+                ],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+
+        let ok_report = engine.verify_all_files().unwrap();
+        assert_eq!(ok_report.total_files, 1);
+        assert_eq!(ok_report.ok_files, 1);
+        assert!(ok_report.corrupted_files.is_empty());
+
+        // Corrupt a byte near the end of the active .rxf file (Footer/CRC32)
+        let rel_path = engine
+            .manifest
+            .lock()
+            .unwrap()
+            .state
+            .files
+            .values()
+            .next()
+            .unwrap()
+            .rel_path
+            .clone();
+        let full_path = engine.rxf_root.join(&rel_path);
+        let mut bytes = fs::read(&full_path).unwrap();
+        let flip_idx = bytes.len() - 6;
+        bytes[flip_idx] ^= 0xFF;
+        fs::write(&full_path, bytes).unwrap();
+
+        let bad_report = engine.verify_all_files().unwrap();
+        assert_eq!(bad_report.total_files, 1);
+        assert_eq!(bad_report.ok_files, 0);
+        assert_eq!(bad_report.corrupted_files.len(), 1);
+        assert_eq!(bad_report.corrupted_files[0].0, rel_path);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m4_compaction_memory_pool_accounting() {
+        let dir = std::env::temp_dir().join("rexdb_m4_compaction_mempool");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+
+        // Case 1: Normal budget tracks real peak_memory_bytes and releases CompactionPool back to 0
+        {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+
+            for b in 0..2 {
+                let ts: Vec<i64> = (0..200).map(|i| base_ts + (b * 200 + i) * 5_000).collect();
+                engine
+                    .write_batch(
+                        "root.st1.inv01",
+                        ts,
+                        vec![
+                            (0, ColumnData::Float64(vec![42.0; 200])),
+                            (1, ColumnData::Float64(vec![100.0; 200])),
+                        ],
+                    )
+                    .unwrap();
+                engine.flush().unwrap();
+            }
+            let stats = engine.compact().unwrap();
+            assert_eq!(stats.inner_compactions, 1);
+            assert!(stats.peak_memory_bytes > 0);
+            assert_eq!(
+                engine.memory_pool().pool_used_bytes(MemoryPoolKind::Compaction),
+                0
+            );
+        }
+
+        // Case 2: Ultra-tight CompactionPool rejects over-budget compaction instead of bypassing budget
+        let tiny_dir = std::env::temp_dir().join("rexdb_m4_compaction_tiny_budget");
+        let _ = fs::remove_dir_all(&tiny_dir);
+        {
+            let engine = RexEngine::open(&tiny_dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+            for b in 0..2 {
+                let ts: Vec<i64> = (0..500).map(|i| base_ts + (b * 500 + i) * 5_000).collect();
+                engine
+                    .write_batch(
+                        "root.st1.inv01",
+                        ts,
+                        vec![
+                            (0, ColumnData::Float64(vec![42.0; 500])),
+                            (1, ColumnData::Float64(vec![100.0; 500])),
+                        ],
+                    )
+                    .unwrap();
+                engine.flush().unwrap();
+            }
+        }
+        // Reopen with 4 KB total budget (CompactionPool limit = 409 B) -> compact() must reject
+        let tight_cfg = EngineConfig {
+            max_memory_bytes: 4 * 1024,
+            ..Default::default()
+        };
+        let tight_engine = RexEngine::open(&tiny_dir, tight_cfg).unwrap();
+        let err = tight_engine.compact().unwrap_err();
+        assert!(matches!(err, RexError::MemoryLimitExceeded { .. }));
+        assert_eq!(
+            tight_engine
+                .memory_pool()
+                .pool_used_bytes(MemoryPoolKind::Compaction),
+            0
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&tiny_dir);
     }
 }

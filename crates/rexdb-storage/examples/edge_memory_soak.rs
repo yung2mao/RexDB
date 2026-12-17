@@ -1,9 +1,14 @@
 use std::fs;
 use std::time::Instant;
 
-use rexdb_common::{ColumnSchema, DataType};
+use rexdb_common::{
+    global_allocated_bytes, global_peak_allocated_bytes, ColumnSchema, DataType, TrackingAllocator,
+};
 use rexdb_file::{ColumnData, RollupGranularity};
 use rexdb_storage::{EngineConfig, RexEngine, WalSyncMode};
+
+#[global_allocator]
+static ALLOC: TrackingAllocator = TrackingAllocator;
 
 /// Edge low-memory soak benchmark:
 /// Simulates 100 PV inverters × 6 metrics × 3,600 samples/device = 2,160,000 points
@@ -127,6 +132,11 @@ fn main() {
         "Peak Pool Tracked    : {:.2} MB (current after flush: {:.2} MB)",
         peak_tracked_bytes as f64 / (1024.0 * 1024.0),
         engine.memory_pool().total_used_bytes() as f64 / (1024.0 * 1024.0)
+    );
+    println!(
+        "Global Allocator Heap: peak {:.2} MB (live now: {:.2} MB)",
+        global_peak_allocated_bytes() as f64 / (1024.0 * 1024.0),
+        global_allocated_bytes() as f64 / (1024.0 * 1024.0)
     );
     println!(
         "Compaction           : {:?} in {:.2}ms (active files: {})",

@@ -743,3 +743,141 @@ RSS 时间线（Linux，16 MB 档）：写入阶段 RSS 在 1~8 MiB，Compaction
 
 - Linux 直跑 3 次的墙钟时间分别是 1.73 / 3.46 / 1.12 秒，波动来自共享测试机，用户态 CPU 时间稳定在 0.72~0.76 秒。
 - 本轮没有改动任何项目代码。
+
+---
+
+## 17. M4 第二次复测（2026-12-17 12:02 代码修改后，Windows + Linux）
+
+### 17.1 结论
+
+**测试 35/35 通过，soak 正常完成；16.5 节的三个缺口解决了两个半，但编译警告从 0 退回到 2 条。**
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，**2 warnings** | 同左（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 0，**35 通过 / 0 失败** | 退出码 0，**35 通过 / 0 失败** |
+| `cargo run --release -p rexdb-storage --example edge_memory_soak` | 退出码 0 | 退出码 0 |
+
+### 17.2 新增的 2 条编译警告（回归）
+
+两个平台完全相同，都不是平台相关：
+
+```text
+warning: use of deprecated method `std::sync::atomic::Atomic::<usize>::fetch_update`: renamed to `try_update` for consistency
+  --> crates\rexdb-common\src\memory.rs:37:36
+
+warning: unused import: `MemoryPoolKind`
+ --> crates\rexdb-storage\src\engine.rs:9:75
+```
+
+修法：`memory.rs:37` 的 `fetch_update` 改为 `try_update`（编译器直接给出了替换建议）；`engine.rs:9` 的导入列表去掉 `MemoryPoolKind`。
+
+### 17.3 本轮代码改动
+
+| 改动 | 位置 |
+|---|---|
+| 新增 `TrackingAllocator`，统计进程全局堆的实时字节数和峰值 | `rexdb-common/src/memory.rs` |
+| 内存池水位改按 `max(池内记账, 全局堆)` 计算，全局分配器未安装时退回原逻辑 | `memory.rs` `effective_used_bytes` / `watermark_level` |
+| soak 示例和 `rexdb-server` 的 `main` 安装了 `#[global_allocator]` | `edge_memory_soak.rs:10`、`server/src/main.rs:13` |
+| Compaction 按设备向 `Compaction` 池申请配额，超预算时拒绝而不是绕过；`CompactionStats` 新增 `peak_memory_bytes` | `compaction.rs:115`、`engine.rs` |
+| 新增 3 个测试 | `test_tracking_allocator_live_and_peak_counters`、`test_m4_repair_verify_all_files_and_corruption_detection`、`test_m4_compaction_memory_pool_accounting` |
+
+各 crate 测试数：`rexdb-common` 2、`rexdb-encoding` 8、`rexdb-file` 2、`rexdb-query` 4、`rexdb-schema` 3、`rexdb-server` 4、`rexdb-storage` 12。
+
+### 17.4 soak 输出（默认 16 MB）
+
+| 指标 | Windows | Linux |
+|---|---|---|
+| 写入吞吐 | 6.79 M pts/sec（直跑 8.36） | 7.90 M pts/sec |
+| 内存池统计峰值 | 4.80 MB | 4.80 MB |
+| 全局堆峰值（示例自报） | 18.60 MB | 18.60 MB |
+| Compaction | 5 → 1，`peak_memory_bytes: 414000` | 同左 |
+| 100 设备 15m 查询 | 78.40 ms | 35.26 ms |
+| **进程真实峰值内存** | **25.2 MiB** | **19.9 MiB**（`getrusage` 直跑 3 次一致） |
+
+不同预算（Linux 峰值 RSS / Windows 峰值 Working Set）：64 MB 档 33.7 / 37.6 MiB；16 MB 档 19.9 / 25.2 MiB；4 MB 档 22.8 / 27.9 MiB。与上一轮基本持平。
+
+### 17.5 16.5 节三个缺口的处理情况
+
+| 缺口 | 状态 | 依据 |
+|---|---|---|
+| 1. Compaction 内存不计入内存池 | **部分解决** | 见下 |
+| 2. 小预算下仍超预算 | 未变 | 4 MB 预算峰值 22.8 MiB |
+| 3. 没有 `#[global_allocator]` 兜底 | **已解决** | `TrackingAllocator` 已实现并有单元测试；水位计算纳入全局堆。库本身不安装全局分配器（Rust 不允许库强制安装），由可执行文件安装，soak 示例和 server 都已安装 |
+
+关于缺口 1 的细节：
+
+- **已做到**：Compaction 每处理一台设备前，按估算大小向 `Compaction` 池申请配额，处理完释放；池不够时返回错误而不是绕过预算，有测试（`test_m4_compaction_memory_pool_accounting` 第二个用例）。
+- **仍存在的差距**：`peak_memory_bytes` 报告的是 414,000 字节（约 404 KiB，单台设备的输入），但 RSS 时间线显示 Compaction 阶段堆从约 3~9 MiB 线性涨到约 20 MiB，示例自报的全局堆峰值是 18.60 MB。也就是说 Compaction 阶段约 18 MB 的堆占用里，内存池只看到了 0.4 MB。
+- **原因（从代码推断，未单独测量）**：输出侧的 `RxfWriter` 把所有设备的 Rollup 桶先攒在 `rollups_pending` 里，直到 `finish()` 才落盘（`writer.rs:86`）。Compaction 把 100 台设备写进同一个输出文件，这些桶就一直在内存里累积，按每台约 110~150 KB 估算正好是十几 MB，与 RSS 的线性增长吻合。这部分不受 `Compaction` 池约束。输出文件越大，占用越大。
+
+另外，16 MB 预算下全局堆峰值 18.60 MB 已超过预算（116%），峰值出现在 Compaction 阶段；Compaction 过程中没有水位检查，所以没有触发背压或熔断。
+
+### 17.6 说明
+
+- Linux 64 MB 档这次墙钟 1.73 秒（上次 1.01 秒），RSS 曲线显示 0.2~1.0 秒之间有一段 34 MiB 的平台，用户态 CPU 时间与其他档相同（约 0.70 秒），差异来自共享测试机的 I/O 等待。
+- 本轮没有改动任何项目代码。
+
+---
+
+## 18. M4 第三次复测（2026-12-17 12:21 代码修改后，Windows + Linux）
+
+### 18.1 结论
+
+**三条命令在两个平台全部通过，0 警告，测试 35/35。17 节指出的 2 条编译警告和 Compaction 阶段约 18 MB 的未记账堆占用都已消除。**
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，**0 warnings** | 同左（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 0，**35 通过 / 0 失败** | 退出码 0，**35 通过 / 0 失败** |
+| `cargo run --release -p rexdb-storage --example edge_memory_soak` | 退出码 0 | 退出码 0 |
+
+测试分布与 17.3 节相同：`rexdb-common` 2、`rexdb-encoding` 8、`rexdb-file` 2、`rexdb-query` 4、`rexdb-schema` 3、`rexdb-server` 4、`rexdb-storage` 12。
+
+### 18.2 本轮代码改动
+
+| 改动 | 位置 |
+|---|---|
+| `fetch_update` 改为手写的 CAS 循环，消除弃用警告 | `rexdb-common/src/memory.rs:36` |
+| 去掉未使用的导入 `MemoryPoolKind` | `rexdb-storage/src/engine.rs:9` |
+| `RxfWriter` 的 Rollup 区改为逐条流式写出，不再在 `rollups_pending` 里攒到 `finish()` | `rexdb-file/src/writer.rs:83`、`writer.rs:339` |
+
+### 18.3 soak 输出（默认 16 MB）
+
+| 指标 | Windows | Linux |
+|---|---|---|
+| 写入吞吐 | 5.39 M pts/sec（直跑 6.88） | 6.98 M pts/sec |
+| 内存池统计峰值 | 4.80 MB | 4.80 MB |
+| 全局堆峰值（示例自报） | 5.23 MB | 5.23 MB |
+| Compaction | 5 → 1，`peak_memory_bytes: 414000` | 同左 |
+| 100 设备 15m 查询 | 131.27 ms | 34.38 ms |
+| **进程真实峰值内存** | **11.7 MiB** | **8.2~8.4 MiB**（`getrusage` 直跑 3 次） |
+
+### 18.4 内存：三轮修改的对比（Linux 峰值 RSS）
+
+| 预算 | 首测（15.5 节） | 第一次复测（16.5 节） | 第二次复测（17.5 节） | 本次 |
+|---|---|---|---|---|
+| 64 MB | 138.9 MiB | 33.7 MiB | 33.7 MiB | 22.9 MiB |
+| 16 MB | 138.4 MiB | 19.9 MiB | 19.9 MiB | **8.2~8.4 MiB** |
+| 4 MB | 139.2 MiB | 22.9 MiB | 22.8 MiB | 9.3 MiB |
+
+Windows 对应的峰值 Working Set：64 MB 档 26.7 MiB，16 MB 档 11.7 MiB，4 MB 档 13.8 MiB。
+
+- 16 MB 档的全局堆峰值从 18.60 MB 降到 5.23 MB，说明 17.5 节的推断是对的：那部分占用确实来自 `RxfWriter` 攒在内存里的 Rollup 桶。
+- RSS 时间线（Linux，16 MB 档）：全程稳定在 6~7 MiB，Compaction 阶段不再有增长。
+- 64 MB 档的峰值出现在写入阶段末尾（内存池统计 19.19 MB，RSS 22.7~22.9 MiB），比值约 1.2。
+
+### 18.5 剩余缺口
+
+| 缺口 | 状态 |
+|---|---|
+| 没有 `#[global_allocator]` 兜底 | 已解决（17 节） |
+| Compaction 输出侧内存未记账 | 已解决（本轮） |
+| 小预算下仍高于预算 | 仍存在，幅度已很小：4 MB 预算下峰值 9.3 MiB，Compaction 阶段稳定在 9 MiB，写入阶段约 3 MiB。这部分是与预算无关的固定开销（同时打开的输入文件读缓冲等），未逐项拆分 |
+
+至此，在 `edge_memory_soak` 这个数据集上，`max_memory_bytes` 对进程堆的约束基本成立：16 MB 和 64 MB 档的真实峰值都在预算之内。这只是一个 216 万点、单次合并的示例，更大数据量和多轮 Compaction 下的表现没有验证。
+
+### 18.6 说明
+
+- Linux 16 MB 档有一次 Compaction 耗时 1208 ms（其他次约 570~630 ms），用户态 CPU 时间不变，来自共享测试机的 I/O 等待。
+- 本轮没有改动任何项目代码。

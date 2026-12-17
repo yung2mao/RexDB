@@ -197,9 +197,11 @@ fn handle_connection(
 
     if req.method == "GET" && req.path == "/health" {
         let body = format!(
-            r#"{{"status":"ok","active_files":{},"memory_used_bytes":{},"disk_mode":"{:?}"}}"#,
+            r#"{{"status":"ok","active_files":{},"memory_used_bytes":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"disk_mode":"{:?}"}}"#,
             engine.active_file_count(),
             engine.memory_pool().total_used_bytes(),
+            rexdb_common::global_allocated_bytes(),
+            rexdb_common::global_peak_allocated_bytes(),
             engine.disk_mode()
         );
         let _ = write_http_json(stream, 200, "OK", &body);
@@ -275,12 +277,13 @@ fn handle_connection(
                     200,
                     "OK",
                     format!(
-                        r#"{{"inner_compactions":{},"cross_compactions":{},"input_files":{},"output_files":{},"rows_dropped":{}}}"#,
+                        r#"{{"inner_compactions":{},"cross_compactions":{},"input_files":{},"output_files":{},"rows_dropped":{},"peak_memory_bytes":{}}}"#,
                         st.inner_compactions,
                         st.cross_compactions,
                         st.input_files,
                         st.output_files,
-                        st.rows_dropped
+                        st.rows_dropped,
+                        st.peak_memory_bytes
                     ),
                 ),
                 Err(e) => (

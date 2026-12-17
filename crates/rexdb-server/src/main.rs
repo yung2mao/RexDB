@@ -5,9 +5,13 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
+use rexdb_common::TrackingAllocator;
 use rexdb_schema::AuthStore;
 use rexdb_server::{RexServer, ServerConfig};
 use rexdb_storage::{EngineConfig, RexEngine};
+
+#[global_allocator]
+static ALLOC: TrackingAllocator = TrackingAllocator;
 
 fn run_repair(data_dir: &Path) {
     let engine = match RexEngine::open(data_dir, EngineConfig::default()) {
