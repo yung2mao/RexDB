@@ -1,0 +1,21 @@
+# RexDB Server Configuration Example
+# Usage: rexdb-server --config rexdb.conf
+# Precedence: CLI flags > config file > environment variables > built-in defaults
+
+data_dir = ./rexdb_data
+bind = 127.0.0.1:6667
+max_memory_mb = 256
+
+# Security & Rate Limiting
+auth = false
+# max_rps_per_tenant = 100
+
+# Built-in Web Console (disabled by default for minimal attack surface)
+console = false
+
+# Background Maintenance Schedulers (set 0 to disable)
+compact_interval_secs = 60
+ttl_reclaim_interval_secs = 0
+
+# Optional Global TTL in milliseconds (e.g. 30 days = 2592000000)
+# global_ttl_ms = 2592000000

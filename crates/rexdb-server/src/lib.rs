@@ -1,7 +1,9 @@
+pub mod config;
 pub mod http;
 pub mod ilp;
 pub mod server;
 
+pub use config::{load_config_file, parse_config_str, FileConfig};
 pub use server::{RexServer, ServerConfig, ServerHandle};
 
 #[cfg(test)]
@@ -431,5 +433,203 @@ mod tests {
 
         h_on.shutdown();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m4_observability_apis_auth_enforcement() {
+        let dir = std::env::temp_dir().join("rexdb_m4_obs_auth");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+
+        // Tenant-scoped reader (alice): should be denied 403 on cluster-wide observability & admin
+        auth.create_role("tenant_ro").unwrap();
+        auth.grant_rule(
+            "tenant_ro",
+            AclRule {
+                scope: AclScope::PathPrefix("root.st01".into()),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("alice", "passA").unwrap();
+        auth.grant_role("alice", "tenant_ro").unwrap();
+
+        // Global reader (observer): 200 on metrics/schema/files, 403 on admin/verify & admin/ttl
+        auth.create_role("global_ro").unwrap();
+        auth.grant_rule(
+            "global_ro",
+            AclRule {
+                scope: AclScope::Global,
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("observer", "obsPass").unwrap();
+        auth.grant_role("observer", "global_ro").unwrap();
+
+        // Superadmin (root): 200 on everything
+        auth.create_role("superadmin").unwrap();
+        auth.grant_rule(
+            "superadmin",
+            AclRule {
+                scope: AclScope::Global,
+                privilege: Privilege::Admin,
+            },
+        )
+        .unwrap();
+        auth.create_user("root", "rootPass").unwrap();
+        auth.grant_role("root", "superadmin").unwrap();
+
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                auth_enabled: true,
+                console_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        for (method, path) in [
+            ("GET", "/api/v1/metrics"),
+            ("GET", "/api/v1/schema"),
+            ("GET", "/api/v1/files"),
+            ("POST", "/api/v1/admin/verify"),
+            ("POST", "/api/v1/admin/ttl"),
+        ] {
+            assert_eq!(send_http(addr, method, path, None, "").0, 401, "{path}");
+            assert_eq!(
+                send_http(addr, method, path, Some(("alice", "passA")), "").0,
+                403,
+                "tenant reader should be 403 on {path}"
+            );
+        }
+
+        // Global reader can read observability endpoints, rejected on admin endpoints
+        assert_eq!(
+            send_http(addr, "GET", "/api/v1/metrics", Some(("observer", "obsPass")), "").0,
+            200
+        );
+        assert_eq!(
+            send_http(addr, "GET", "/api/v1/schema", Some(("observer", "obsPass")), "").0,
+            200
+        );
+        assert_eq!(
+            send_http(addr, "GET", "/api/v1/files", Some(("observer", "obsPass")), "").0,
+            200
+        );
+        assert_eq!(
+            send_http(addr, "POST", "/api/v1/admin/verify", Some(("observer", "obsPass")), "").0,
+            403
+        );
+        assert_eq!(
+            send_http(addr, "POST", "/api/v1/admin/ttl", Some(("observer", "obsPass")), "").0,
+            403
+        );
+
+        // Admin succeeds on admin/verify and admin/ttl
+        assert_eq!(
+            send_http(addr, "POST", "/api/v1/admin/verify", Some(("root", "rootPass")), "").0,
+            200
+        );
+        assert_eq!(
+            send_http(
+                addr,
+                "POST",
+                "/api/v1/admin/ttl",
+                Some(("root", "rootPass")),
+                "global_ttl_ms=86400000"
+            )
+            .0,
+            200
+        );
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m4_background_scheduler_and_admin_ttl_api() {
+        let dir = std::env::temp_dir().join("rexdb_m4_bg_sched_ttl");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                compact_interval_secs: Some(1),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        // Flush 2 separate files in the same partition; background scheduler must compact 2 -> 1
+        let base_ts: i64 = 1_765_814_400_000;
+        let p1 = format!("root.st01.inv01 power_kw=10.0 {}\n", base_ts + 1_000);
+        let p2 = format!("root.st01.inv01 power_kw=20.0 {}\n", base_ts + 6_000);
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &p1).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &p2).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(engine.active_file_count(), 2);
+
+        // Wait up to 3s for background 1s compaction scheduler to merge 2 -> 1
+        for _ in 0..30 {
+            if engine.active_file_count() == 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(engine.active_file_count(), 1);
+
+        // Trigger TTL policy + immediate reclaim via HTTP admin/ttl
+        let ttl_body = format!(
+            "global_ttl_ms=60000\nreclaim=true\nnow_ms={}",
+            base_ts + 3_600_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, &ttl_body);
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains("\"files_dropped\":1"), "body={body}");
+        assert_eq!(engine.active_file_count(), 0);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m4_config_file_parser() {
+        let raw = r#"
+            # Comment line
+            data_dir = "/var/lib/rexdb"
+            bind = 0.0.0.0:6667
+            max_memory_mb = 128
+            auth = true
+            console = false
+            max_rps_per_tenant = 50
+            compact_interval_secs = 30
+            ttl_reclaim_interval_secs = 300
+            global_ttl_ms = 86400000
+        "#;
+        let cfg = parse_config_str(raw).unwrap();
+        assert_eq!(cfg.bind.as_deref(), Some("0.0.0.0:6667"));
+        assert_eq!(cfg.max_memory_mb, Some(128));
+        assert_eq!(cfg.auth, Some(true));
+        assert_eq!(cfg.console, Some(false));
+        assert_eq!(cfg.max_rps_per_tenant, Some(50));
+        assert_eq!(cfg.compact_interval_secs, Some(30));
+        assert_eq!(cfg.ttl_reclaim_interval_secs, Some(300));
+        assert_eq!(cfg.global_ttl_ms, Some(86_400_000));
+        assert!(parse_config_str("unknown_key = 1").is_err());
     }
 }

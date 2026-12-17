@@ -932,3 +932,56 @@ cargo test --workspace -- --nocapture
 ### 19.4 说明
 
 本轮没有改动任何项目代码。M4 范围内仍未实现的项目与 16.6 节相同（Arrow Flight SQL / gRPC、TLS/mTLS、S3/OSS、`.tsfile` / `.parquet`）。
+
+---
+
+## 20. M4.2 配置文件与后台调度功能测试（2026-12-17 14:05 代码，Windows + Linux）
+
+执行命令（两个平台相同）：
+
+```bash
+cargo check --workspace --all-targets
+cargo test --workspace -- --nocapture
+```
+
+### 20.1 结论
+
+**通过：两个平台 0 errors、0 warnings，测试 39/39。**
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，0 warnings | 同左（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 0，**39 通过 / 0 失败** | 退出码 0，**39 通过 / 0 失败** |
+
+| crate | 通过 |
+|---|---|
+| `rexdb-common` | 2 |
+| `rexdb-encoding` | 8 |
+| `rexdb-file` | 2 |
+| `rexdb-query` | 4 |
+| `rexdb-schema` | 3 |
+| `rexdb-server` | 8（+3） |
+| `rexdb-storage` | 12 |
+
+### 20.2 本轮新增
+
+| 项目 | 说明 |
+|---|---|
+| 配置文件 | `--config <path>`，`key = value` 格式，支持 `#` 和 `;` 注释、引号；示例在 `rexdb.conf.example` |
+| 后台调度 | 按 `compact_interval_secs` 自动 Compaction，按 `ttl_reclaim_interval_secs` 自动 TTL 回收 |
+| `POST /api/v1/admin/ttl` | 设置全局 / 表 / 设备级 TTL，可带 `reclaim=true` 立即回收 |
+| `rexdb-server user` 子命令 | 建用户、授予角色 |
+| 新测试 3 个 | `test_m4_config_file_parser`、`test_m4_observability_apis_auth_enforcement`、`test_m4_background_scheduler_and_admin_ttl_api` |
+
+19.3 节指出的缺口已补上：`test_m4_observability_apis_auth_enforcement` 覆盖了 6 个观测 / 管理接口在开启 auth 时的行为，断言了无凭据返回 401、非 Admin 访问管理接口返回 403。
+
+### 20.3 读代码的几点观察（非失败项）
+
+1. **`admin/ttl` 接受客户端提供的 `now_ms`。** `handle_admin_ttl` 从请求体读取 `now_ms` 并传给 `engine.reclaim_expired(now_ms)`。传一个很远的时间戳就会立即把全部数据判定为过期并删除。接口仅 Admin 可用，推测这个参数是为了让测试可复现；但它让一个破坏性操作依赖调用方给的时钟，建议生产路径只用服务器时间。
+2. **调度测试依赖真实时间。** `test_m4_background_scheduler_and_admin_ttl_api` 最多等 3 秒让 1 秒间隔的后台 Compaction 完成，两个平台都通过；这类测试在负载高的机器上有偶发超时的可能。
+3. **示例文件的优先级说明只对 `console` 完整成立。** `rexdb.conf.example` 写的是 "CLI flags > config file > environment variables > built-in defaults"，代码里只有 `console` 读了环境变量（`REXDB_CONSOLE`），其余配置项没有对应的环境变量，实际是 "CLI flags > config file > defaults"。
+4. **配置文件里空值被静默忽略。** `key =` 这样的行直接跳过，不报错；未知键和不合法的值会报错并指出行号，这一点是好的。
+
+### 20.4 说明
+
+本轮没有改动任何项目代码。

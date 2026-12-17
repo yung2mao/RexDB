@@ -3,7 +3,7 @@ use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError};
 use rexdb_file::ColumnData;
@@ -26,6 +26,10 @@ pub struct ServerConfig {
     pub max_requests_per_sec_per_tenant: Option<u32>,
     /// Enables the built-in zero-dependency Web Console at `GET /` (disabled by default).
     pub console_enabled: bool,
+    /// Optional background periodic Compaction interval in seconds (`None` disables).
+    pub compact_interval_secs: Option<u64>,
+    /// Optional background periodic TTL reclamation interval in seconds (`None` disables).
+    pub ttl_reclaim_interval_secs: Option<u64>,
 }
 
 impl Default for ServerConfig {
@@ -37,6 +41,8 @@ impl Default for ServerConfig {
             io_timeout_ms: 10_000,
             max_requests_per_sec_per_tenant: None,
             console_enabled: false,
+            compact_interval_secs: None,
+            ttl_reclaim_interval_secs: None,
         }
     }
 }
@@ -82,6 +88,7 @@ pub struct ServerHandle {
     addr: SocketAddr,
     running: Arc<AtomicBool>,
     join_handle: Option<JoinHandle<()>>,
+    maint_handle: Option<JoinHandle<()>>,
 }
 
 impl ServerHandle {
@@ -95,16 +102,22 @@ impl ServerHandle {
         if let Some(h) = self.join_handle.take() {
             let _ = h.join();
         }
+        if let Some(m) = self.maint_handle.take() {
+            let _ = m.join();
+        }
     }
 }
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
-        if self.join_handle.is_some() {
+        if self.join_handle.is_some() || self.maint_handle.is_some() {
             self.running.store(false, Ordering::SeqCst);
             let _ = TcpStream::connect(self.addr);
             if let Some(h) = self.join_handle.take() {
                 let _ = h.join();
+            }
+            if let Some(m) = self.maint_handle.take() {
+                let _ = m.join();
             }
         }
     }
@@ -119,7 +132,8 @@ impl RexServer {
         }
     }
 
-    /// Binds the TCP listener and starts the concurrent accept loop in a background thread.
+    /// Binds the TCP listener and starts the concurrent accept loop (plus optional background
+    /// Compaction/TTL maintenance scheduler) in background threads.
     pub fn spawn(self) -> Result<ServerHandle> {
         let listener = TcpListener::bind(&self.config.bind_addr)?;
         let addr = listener.local_addr()?;
@@ -129,6 +143,13 @@ impl RexServer {
             .config
             .max_requests_per_sec_per_tenant
             .map(|limit| Arc::new(TenantRateLimiter::new(limit)));
+
+        let maint_handle = spawn_maintenance_thread(
+            Arc::clone(&self.engine),
+            Arc::clone(&running),
+            self.config.compact_interval_secs,
+            self.config.ttl_reclaim_interval_secs,
+        );
 
         let run_flag = Arc::clone(&running);
         let engine = Arc::clone(&self.engine);
@@ -179,8 +200,52 @@ impl RexServer {
             addr,
             running,
             join_handle: Some(join_handle),
+            maint_handle,
         })
     }
+}
+
+fn spawn_maintenance_thread(
+    engine: Arc<RexEngine>,
+    running: Arc<AtomicBool>,
+    compact_secs: Option<u64>,
+    ttl_secs: Option<u64>,
+) -> Option<JoinHandle<()>> {
+    let comp_dur = compact_secs.filter(|&s| s > 0).map(Duration::from_secs);
+    let ttl_dur = ttl_secs.filter(|&s| s > 0).map(Duration::from_secs);
+    if comp_dur.is_none() && ttl_dur.is_none() {
+        return None;
+    }
+    Some(thread::spawn(move || {
+        let mut last_comp = Instant::now();
+        let mut last_ttl = Instant::now();
+        while running.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(100));
+            if !running.load(Ordering::SeqCst) {
+                break;
+            }
+            if let Some(d) = comp_dur {
+                if last_comp.elapsed() >= d {
+                    let _ = engine.compact();
+                    last_comp = Instant::now();
+                }
+            }
+            if let Some(d) = ttl_dur {
+                if last_ttl.elapsed() >= d {
+                    let now_ms = current_unix_ms();
+                    let _ = engine.reclaim_expired(now_ms);
+                    last_ttl = Instant::now();
+                }
+            }
+        }
+    }))
+}
+
+fn current_unix_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as i64)
+        .unwrap_or(0)
 }
 
 fn handle_connection(
@@ -380,10 +445,146 @@ fn handle_connection(
                 ),
             }
         }
+        ("POST", "/api/v1/admin/ttl") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
+                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                }
+            }
+            handle_admin_ttl(&req.body, engine)
+        }
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
 
     let _ = write_http_json(stream, status, reason, &json);
+}
+
+fn handle_admin_ttl(body: &str, engine: &RexEngine) -> (u16, &'static str, String) {
+    let mut table_id: Option<u32> = None;
+    let mut table_ttl_ms: Option<i64> = None;
+    let mut device_path: Option<String> = None;
+    let mut device_ttl_ms: Option<i64> = None;
+    let mut reclaim = false;
+    let mut now_ms: Option<i64> = None;
+    let mut updated = false;
+
+    for token in body.split(|c| c == '\n' || c == '&' || c == ';') {
+        let t = token.trim();
+        if t.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = t.split_once('=') else {
+            return (
+                400,
+                "Bad Request",
+                format!(r#"{{"error":"Invalid TTL parameter '{t}', expected key=value"}}"#),
+            );
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "global_ttl_ms" => {
+                if val.eq_ignore_ascii_case("none") || val == "0" {
+                    engine.set_global_ttl(None);
+                } else {
+                    match val.parse::<i64>() {
+                        Ok(ms) => engine.set_global_ttl(Some(ms)),
+                        Err(_) => {
+                            return (
+                                400,
+                                "Bad Request",
+                                r#"{"error":"Invalid global_ttl_ms"}"#.into(),
+                            )
+                        }
+                    }
+                }
+                updated = true;
+            }
+            "table_id" => match val.parse::<u32>() {
+                Ok(id) => table_id = Some(id),
+                Err(_) => return (400, "Bad Request", r#"{"error":"Invalid table_id"}"#.into()),
+            },
+            "table_ttl_ms" => match val.parse::<i64>() {
+                Ok(ms) => table_ttl_ms = Some(ms),
+                Err(_) => {
+                    return (
+                        400,
+                        "Bad Request",
+                        r#"{"error":"Invalid table_ttl_ms"}"#.into(),
+                    )
+                }
+            },
+            "device" => device_path = Some(val.to_string()),
+            "device_ttl_ms" => match val.parse::<i64>() {
+                Ok(ms) => device_ttl_ms = Some(ms),
+                Err(_) => {
+                    return (
+                        400,
+                        "Bad Request",
+                        r#"{"error":"Invalid device_ttl_ms"}"#.into(),
+                    )
+                }
+            },
+            "reclaim" => {
+                reclaim = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+            }
+            "now_ms" => match val.parse::<i64>() {
+                Ok(ms) => now_ms = Some(ms),
+                Err(_) => return (400, "Bad Request", r#"{"error":"Invalid now_ms"}"#.into()),
+            },
+            other => {
+                return (
+                    400,
+                    "Bad Request",
+                    format!(r#"{{"error":"Unknown TTL parameter '{}'"}}"#, json_escape(other)),
+                )
+            }
+        }
+    }
+
+    if let (Some(tid), Some(ttl)) = (table_id, table_ttl_ms) {
+        engine.set_table_ttl(tid, ttl);
+        updated = true;
+    }
+    if let (Some(dev), Some(ttl)) = (device_path.as_deref(), device_ttl_ms) {
+        if let Err(e) = engine.set_device_ttl(dev, ttl) {
+            return (
+                400,
+                "Bad Request",
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            );
+        }
+        updated = true;
+    }
+
+    if reclaim {
+        let ts = now_ms.unwrap_or_else(current_unix_ms);
+        match engine.reclaim_expired(ts) {
+            Ok(st) => (
+                200,
+                "OK",
+                format!(
+                    r#"{{"status":"ok","updated":{},"reclaimed":true,"files_dropped":{},"files_compacted":{},"rows_purged":{},"watermarks_updated":{}}}"#,
+                    updated,
+                    st.files_dropped,
+                    st.files_compacted,
+                    st.rows_purged,
+                    st.watermarks_updated
+                ),
+            ),
+            Err(e) => (
+                500,
+                "Internal Server Error",
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            ),
+        }
+    } else {
+        (
+            200,
+            "OK",
+            format!(r#"{{"status":"ok","updated":{},"reclaimed":false}}"#, updated),
+        )
+    }
 }
 
 fn build_metrics_json(engine: &RexEngine) -> String {
