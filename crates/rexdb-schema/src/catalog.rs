@@ -355,6 +355,10 @@ impl SchemaCatalog {
         self.devices_by_path.len()
     }
 
+    pub fn all_devices(&self) -> Vec<DeviceEntry> {
+        self.devices_by_path.values().cloned().collect()
+    }
+
     fn touch_lru(&mut self, path: &str) {
         if self.lru_order.len() >= self.config.lru_cache_capacity {
             self.lru_order.pop_front();

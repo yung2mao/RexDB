@@ -401,3 +401,147 @@ M2 验收（`docs/ARCHITECTURE.md` 第 13 节）：完成 `rexdb-schema` 与 `re
 | 第二次复测 | 0 | 20/20 | 6/6 | 通过 | **无，PASS** |
 
 复测失败的测试是这次修改新引入的，Windows 上同样失败（`engine.rs:943`，`MemoryLimitExceeded { requested: 360, available: 336 }`）：新增的 90% 节流阶段往 MemTable 留下 64 字节，第三阶段预留内存时没有把它算进去。原因分析和修法建议见 Linux 报告 7.3 节。该测试已在第二次复测前修复（90% 节流阶段后加 `engine.flush()`），Linux 与 Windows 均为 20/20，详见 Linux 报告第 8 节。
+
+---
+
+## 14. M3 测试记录（2026-12-17，Windows + Linux）
+
+执行命令（两个平台相同）：
+
+```bash
+cargo check --workspace --all-targets
+cargo test --workspace -- --nocapture
+```
+
+### 14.1 结论
+
+**FAIL：工作区无法编译，两个平台上一个测试都没有运行。**
+
+M3 新增的 `rexdb-query` crate 有 12 个编译错误，全部是同一类问题：访问了 `RollupBucket` 上不存在的字段。`cargo test` 因为构建失败直接退出，`rexdb-query` 的 4 个新测试和其余 crate 的测试都没执行。
+
+| 平台 | `cargo check` | `cargo test` | 实际运行的测试数 |
+|---|---|---|---|
+| Windows | 退出码 101，12 errors | 退出码 101 | 0 |
+| Linux（CentOS 7） | 退出码 101，12 errors | 退出码 101 | 0 |
+
+两个平台的错误位置逐行一致，与平台无关。除 “build failed” 提示外没有其他警告。
+
+### 14.2 编译错误清单
+
+`RollupBucket` 的实际字段（`crates/rexdb-file/src/format.rs`）是 `bucket_ts`、`count`、`sum`、`min_v`、`max_v`、`first_v`、`last_v`、`first_ts`、`last_ts`。`rexdb-query/src/lib.rs` 用了另一套名字：
+
+| 文件位置 | 现在写的 | 应改为 |
+|---|---|---|
+| `lib.rs:36` | `b.min_val` | `b.min_v` |
+| `lib.rs:37` | `b.max_val` | `b.max_v` |
+| `lib.rs:38` | `b.sum_val` | `b.sum` |
+| `lib.rs:40` | `b.first_val` | `b.first_v` |
+| `lib.rs:41` | `b.last_val` | `b.last_v` |
+| `lib.rs:133` | `b.first_val` | `b.first_v` |
+| `lib.rs:134` | `b.last_val` | `b.last_v` |
+| `lib.rs:208` | `b.min_val` | `b.min_v` |
+| `lib.rs:209` | `b.max_val` | `b.max_v` |
+| `lib.rs:210` | `b.sum_val` | `b.sum` |
+| `lib.rs:212` | `b.first_val` | `b.first_v` |
+| `lib.rs:213` | `b.last_val` | `b.last_v` |
+
+编译器报错原文（节选）：
+
+```text
+error[E0609]: no field `min_val` on type `&RollupBucket`
+  --> crates\rexdb-query\src\lib.rs:36:20
+   |
+36 |             min: b.min_val,
+   |                    ^^^^^^^ unknown field
+   |
+help: a field with a similar name exists
+   |
+36 -             min: b.min_val,
+36 +             min: b.min_v,
+
+error: could not compile `rexdb-query` (lib) due to 12 previous errors
+```
+
+### 14.3 排除 `rexdb-query` 后的状态（额外检查，非指定命令）
+
+为了确认 M3 其余部分的情况，另外跑了 `cargo test --workspace --exclude rexdb-query`：
+
+| crate | 测试 | 结果 |
+|---|---|---|
+| `rexdb-common` | 1 | 通过 |
+| `rexdb-encoding` | 8 | 通过 |
+| `rexdb-file` | 2 | 通过 |
+| `rexdb-schema` | 2 | 通过 |
+| `rexdb-storage` | 10 | 通过（含 3 个新的 M3 测试） |
+
+**Windows 和 Linux 都是 23/23 通过，0 警告。** `rexdb-storage` 新增的 3 个测试：
+
+- `test_m3_cross_space_and_inner_space_compaction`
+- `test_m3_tombstone_delete_and_compaction_physical_purge`
+- `test_m3_multilevel_ttl_reclamation_and_monotonic_watermark`
+
+工作区全部测试数应为 27（23 + `rexdb-query` 的 4 个），当前只验证了 23 个。
+
+### 14.4 修复编译后需要关注的一处逻辑（读代码所得，未运行验证）
+
+`lib.rs:203` 起的 `query_table_aggregate` 在按 TAG 合并多个设备的桶时，是这样累加的：
+
+```rust
+acc.count += b.count;
+acc.min = acc.min.min(b.min_val);
+acc.max = acc.max.max(b.max_val);
+acc.sum += b.sum_val;
+acc.avg += avg;          // lib.rs:211
+acc.first += b.first_val; // lib.rs:212
+acc.last += b.last_val;   // lib.rs:213
+```
+
+`count` / `min` / `max` / `sum` 的合并是对的，但后三行在语义上不成立：平均值、首值、末值不能跨设备相加。合并后的 `avg` 应当由 `sum / count` 得出，`first` / `last` 需要按业务定义取时间最早 / 最晚的那个。这段代码目前被编译错误挡住，对应的测试 `test_m3_table_tag_aggregation_and_sql_executor` 还没有运行过，所以这个问题是否被测试覆盖、断言是否会通过，目前未知。
+
+### 14.5 M3 范围对照（架构文档第 13 节）
+
+M3 范围：Inner / Cross Compaction、`.del` 清理、三级 TTL 回收与 `expired_watermark` 防复活；接入 DataFusion，实现 Rollup 直通、Dirty Bucket 融合、`GROUP BY TIME`、`FILL`、`COUNTER_DELTA`、`INTEGRAL` 与免解码统计下推。
+
+| 项目 | 状态 | 依据 |
+|---|---|---|
+| Inner / Cross Compaction | 已实现，有测试（通过） | `compaction.rs` |
+| 墓碑删除 + Compaction 物理清除 | 已实现，有测试（通过） | `tombstone.rs` |
+| 多级 TTL 回收 + 单调 watermark | 已实现，有测试（通过） | `ttl.rs` |
+| 能源曲线 + `FILL` | 已写，**未验证** | `query_energy_curve`，测试因编译失败未运行 |
+| `COUNTER_DELTA`（翻零保护） | 已写，**未验证** | `query_counter_delta` |
+| `INTEGRAL` | 已写，**未验证** | `query_integral` |
+| 按 TAG 聚合 | 已写，**未验证**，且见 14.4 | `query_table_aggregate` |
+| SQL 执行 | 已写，**未验证** | `execute_sql` |
+| DataFusion 接入 | **未接入** | `Cargo.toml` 没有 `datafusion` / `arrow` / `sqlparser` 依赖，`execute_sql` 是自己解析 SQL |
+| Dirty Bucket 融合、免解码统计下推 | 未确认 | 没有对应测试名；`rexdb-query` 无法编译，未能细查 |
+
+### 14.6 复测记录（2026-12-17，修复编译错误后）
+
+**PASS：Windows 和 Linux 上两条命令都通过。**
+
+| 平台 | `cargo check --workspace --all-targets` | `cargo test --workspace -- --nocapture` |
+|---|---|---|
+| Windows | 退出码 0，0 errors，0 warnings | 退出码 0，**27 通过 / 0 失败** |
+| Linux（CentOS 7） | 退出码 0，0 errors，0 warnings（全部源码时间戳刷新后强制全量，6 个 crate 重新检查） | 退出码 0，**27 通过 / 0 失败** |
+
+各 crate 通过数（两个平台一致）：
+
+| crate | 通过 |
+|---|---|
+| `rexdb-common` | 1 |
+| `rexdb-encoding` | 8 |
+| `rexdb-file` | 2 |
+| `rexdb-query` | 4（`test_m3_energy_96_point_curve_and_fill_policies`、`test_m3_counter_delta_with_meter_reset_and_rollover`、`test_m3_integral_power_to_energy_kwh`、`test_m3_table_tag_aggregation_and_sql_executor`） |
+| `rexdb-schema` | 2 |
+| `rexdb-storage` | 10 |
+
+本轮代码改动只在 `crates/rexdb-query/src/lib.rs`（11:24）：
+
+- 14.2 节的 12 处字段名全部改正，仓库内已无 `min_val` / `max_val` / `sum_val` / `first_val` / `last_val`。
+- 14.4 节指出的 TAG 聚合合并逻辑已重写：改为在 `RollupBucket` 上调用 `merge`（`format.rs:303`）。该实现是 `count`、`sum` 相加，`min` / `max` 取极值，`first` / `last` 按时间戳取最早 / 最晚，`avg` 由 `sum / count` 得出。**14.4 节的问题已解决。**
+
+  对应测试对合并结果的 `count` / `avg` / `min` / `max` / `sum` 都有断言，但 `first` / `last` 的合并结果没有断言。
+
+14.5 节的状态更新：能源曲线与 `FILL`、`COUNTER_DELTA`、`INTEGRAL`、按 TAG 聚合、SQL 执行均由本轮 4 个测试覆盖并通过。**DataFusion 仍未接入**（所有 crate 清单中无 `datafusion` / `arrow` / `sqlparser`），Dirty Bucket 融合与免解码统计下推仍未确认。
+
+本轮只执行了指定的两条命令，没有重跑 3 轮稳定性复测和能源基准。

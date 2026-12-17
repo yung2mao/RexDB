@@ -6,6 +6,7 @@ members = [
     "crates/rexdb-file",
     "crates/rexdb-schema",
     "crates/rexdb-storage",
+    "crates/rexdb-query",
 ]
 
 [workspace.package]
@@ -22,6 +23,7 @@ rexdb-common = { path = "crates/rexdb-common" }
 rexdb-encoding = { path = "crates/rexdb-encoding" }
 rexdb-file = { path = "crates/rexdb-file" }
 rexdb-schema = { path = "crates/rexdb-schema" }
+rexdb-storage = { path = "crates/rexdb-storage" }
 
 [profile.release]
 opt-level = 3

@@ -101,6 +101,19 @@ impl RxfReader {
         }
     }
 
+    /// Lists all `(device_id, col_id, data_type)` pairs present in this `.rxf` file.
+    pub fn device_columns(&self) -> Vec<(DeviceId, ColumnId, DataType)> {
+        let mut cols: Vec<(DeviceId, ColumnId, DataType)> = self
+            .chunk_map
+            .iter()
+            .filter_map(|(&(dev_id, col_id), metas)| {
+                metas.first().map(|m| (dev_id, col_id, m.data_type))
+            })
+            .collect();
+        cols.sort_by_key(|&(d, c, _)| (d, c));
+        cols
+    }
+
     /// Reads pre-aggregated energy rollup buckets (`1m`, `5m`, `15m`, `1h`) directly from `RollupRegion`,
     /// merging across multiple batches for the same device without touching raw `DataRegion`.
     pub fn read_rollup(

@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rexdb_common::{
-    ColumnId, ColumnSchema, GlobalMemoryPool, MemoryPoolConfig, Result, RexError, TableId,
-    Timestamp, WatermarkLevel,
+    ColumnId, ColumnSchema, DeviceId, GlobalMemoryPool, MemoryPoolConfig, MemoryPoolKind, Result,
+    RexError, TableId, Timestamp, WatermarkLevel,
 };
 use rexdb_file::format::{align_bucket, merge_rollup_buckets};
 use rexdb_file::{
@@ -15,9 +15,12 @@ use rexdb_file::{
 };
 use rexdb_schema::{DeviceEntry, SchemaCatalog, SchemaConfig, TemplateId};
 
+use crate::compaction::{execute_compaction_task, plan_compactions, CompactionStats, CompactionTask};
 use crate::guard::{ClockSkewConfig, DiskGuard, DiskGuardConfig, DiskMode};
 use crate::manifest::{FileMeta, Manifest, VersionEdit};
 use crate::memtable::{ColumnDataPoint, ShardedMemTable};
+use crate::tombstone::{Tombstone, TombstoneStore};
+use crate::ttl::{TtlPolicy, TtlReclaimStats};
 use crate::wal::{GroupCommitWal, WalStats, WalSyncMode};
 
 #[derive(Debug, Clone)]
@@ -66,7 +69,10 @@ pub struct RexEngine {
     wal: GroupCommitWal,
     memtable: ShardedMemTable,
     flush_lock: Mutex<()>,
+    compaction_lock: Mutex<()>,
     disk_guard: Mutex<DiskGuard>,
+    tombstones: Mutex<TombstoneStore>,
+    ttl_policy: Mutex<TtlPolicy>,
 }
 
 impl RexEngine {
@@ -103,6 +109,8 @@ impl RexEngine {
 
         let memtable = ShardedMemTable::new(config.memtable_shards, Arc::clone(&memory_pool));
         let disk_guard = DiskGuard::new(config.disk_guard);
+        let tombstones = TombstoneStore::open(&data_dir)?;
+        let ttl_policy = TtlPolicy::default();
 
         let engine = Self {
             data_dir,
@@ -114,7 +122,10 @@ impl RexEngine {
             wal,
             memtable,
             flush_lock: Mutex::new(()),
+            compaction_lock: Mutex::new(()),
             disk_guard: Mutex::new(disk_guard),
+            tombstones: Mutex::new(tombstones),
+            ttl_policy: Mutex::new(ttl_policy),
         };
 
         // Memory-bounded WAL replay: never exceeds `--max-memory` during crash recovery
@@ -143,6 +154,24 @@ impl RexEngine {
         &self.data_dir
     }
 
+    pub fn tz_offset_ms(&self) -> i64 {
+        self.config.tz_offset_ms
+    }
+
+    pub fn resolve_column_id(&self, device_path: &str, col_name: &str) -> Result<ColumnId> {
+        let cat = self.catalog.lock().unwrap();
+        let dev = cat
+            .get_device(device_path)
+            .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+        let tpl = cat
+            .get_template(dev.template_id)
+            .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+        let col = tpl
+            .column_by_name(col_name)
+            .ok_or_else(|| RexError::SchemaMismatch(format!("Column '{col_name}' not found")))?;
+        Ok(col.id)
+    }
+
     pub fn set_disk_mode(&self, mode: DiskMode) {
         self.disk_guard.lock().unwrap().set_manual_override(Some(mode));
     }
@@ -153,6 +182,58 @@ impl RexEngine {
 
     pub fn disk_mode(&self) -> DiskMode {
         self.disk_guard.lock().unwrap().current_mode(&self.data_dir)
+    }
+
+    pub fn set_global_ttl(&self, ttl_ms: Option<i64>) {
+        self.ttl_policy.lock().unwrap().set_global_ttl(ttl_ms);
+    }
+
+    pub fn set_table_ttl(&self, table_id: TableId, ttl_ms: i64) {
+        self.ttl_policy.lock().unwrap().set_table_ttl(table_id, ttl_ms);
+    }
+
+    pub fn set_device_ttl(&self, device_path: &str, ttl_ms: i64) -> Result<()> {
+        let dev_id = {
+            let cat = self.catalog.lock().unwrap();
+            cat.get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?
+                .device_id
+        };
+        self.ttl_policy.lock().unwrap().set_device_ttl(dev_id, ttl_ms);
+        Ok(())
+    }
+
+    pub fn expired_watermark(&self, table_id: TableId) -> Option<Timestamp> {
+        self.manifest
+            .lock()
+            .unwrap()
+            .state
+            .expired_watermarks
+            .get(&table_id)
+            .copied()
+    }
+
+    /// Persists a logical deletion tombstone (`.del`) for `[start_ts, end_ts]`.
+    /// Deleted points are immediately hidden from queries and physically stripped on next Compaction.
+    pub fn delete_range(
+        &self,
+        device_path: &str,
+        col_id: Option<ColumnId>,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<()> {
+        let dev_id = {
+            let cat = self.catalog.lock().unwrap();
+            cat.get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?
+                .device_id
+        };
+        self.tombstones.lock().unwrap().add_tombstone(Tombstone {
+            device_id: Some(dev_id),
+            col_id,
+            start_ts,
+            end_ts,
+        })
     }
 
     pub fn register_template(
@@ -231,12 +312,24 @@ impl RexEngine {
         let now_ms = current_unix_ms();
         self.config.clock_skew.validate(&timestamps, now_ms)?;
 
-        let device_id = {
+        let (device_id, table_id) = {
             let cat = self.catalog.lock().unwrap();
-            cat.get_device(device_path)
-                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?
-                .device_id
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            (dev.device_id, dev.table_id)
         };
+
+        // Anti-resurrection guard: reject timestamps at or before monotonic expired_watermark
+        if let Some(wm) = self.expired_watermark(table_id) {
+            for &ts in &timestamps {
+                if ts <= wm {
+                    return Err(RexError::InvalidArgument(format!(
+                        "Timestamp {ts} is at or before expired_watermark {wm} for table {table_id}"
+                    )));
+                }
+            }
+        }
 
         let batch = DeviceBatch {
             device_id,
@@ -408,15 +501,266 @@ impl RexEngine {
         Ok(files_written)
     }
 
+    /// Runs Inner-Space (small Seq merge) and Cross-Space (Unseq + Seq merge) compaction,
+    /// physically purging deleted (`.del`) and expired (`expired_watermark`) points.
+    /// Automatically pauses when `DiskGuard` is in `Degraded` or `ReadOnly` mode.
+    pub fn compact(&self) -> Result<CompactionStats> {
+        if self.disk_mode() != DiskMode::Normal {
+            return Ok(CompactionStats::default());
+        }
+        let _guard = self.compaction_lock.lock().unwrap();
+
+        let files_snapshot = self.manifest.lock().unwrap().state.files.clone();
+        let tasks = plan_compactions(&files_snapshot, 2);
+        if tasks.is_empty() {
+            return Ok(CompactionStats::default());
+        }
+
+        let dev_tables: std::collections::HashMap<DeviceId, TableId> = self
+            .catalog
+            .lock()
+            .unwrap()
+            .all_devices()
+            .into_iter()
+            .map(|d| (d.device_id, d.table_id))
+            .collect();
+        let watermarks = self.manifest.lock().unwrap().state.expired_watermarks.clone();
+        let tombstones_snapshot = self.tombstones.lock().unwrap().all().to_vec();
+
+        let mut stats = CompactionStats::default();
+        for task in tasks {
+            let comp_limit = self.memory_pool.pool_limit_bytes(MemoryPoolKind::Compaction);
+            let reserve_bytes = (comp_limit / 4).max(1).min(64 * 1024);
+            let _comp_res = self
+                .memory_pool
+                .try_reserve(MemoryPoolKind::Compaction, reserve_bytes)?;
+
+            let new_file_id = self.manifest.lock().unwrap().allocate_file_id();
+            let (new_meta_opt, dropped) = execute_compaction_task(
+                &self.rxf_root,
+                &task,
+                new_file_id,
+                self.config.rxf_options.clone(),
+                |dev_id, col_id, ts| {
+                    if let Some(&tid) = dev_tables.get(&dev_id) {
+                        if let Some(&wm) = watermarks.get(&tid) {
+                            if ts <= wm {
+                                return false;
+                            }
+                        }
+                    }
+                    !tombstones_snapshot
+                        .iter()
+                        .any(|t| t.matches_point(dev_id, col_id, ts))
+                },
+            )?;
+
+            let mut edits = Vec::new();
+            if let Some(meta) = new_meta_opt {
+                edits.push(VersionEdit::AddFile(meta));
+                stats.output_files += 1;
+            }
+            for old in &task.input_files {
+                edits.push(VersionEdit::RemoveFile(old.file_id));
+            }
+            self.manifest.lock().unwrap().commit_edits(edits)?;
+
+            for old in &task.input_files {
+                let _ = fs::remove_file(self.rxf_root.join(&old.rel_path));
+            }
+
+            if task.is_cross_space {
+                stats.cross_compactions += 1;
+            } else {
+                stats.inner_compactions += 1;
+            }
+            stats.input_files += task.input_files.len();
+            stats.rows_dropped += dropped;
+        }
+
+        let min_active = self
+            .manifest
+            .lock()
+            .unwrap()
+            .state
+            .files
+            .values()
+            .map(|f| f.min_time)
+            .min();
+        if let Some(min_ts) = min_active {
+            let _ = self.tombstones.lock().unwrap().prune_older_than(min_ts);
+        }
+
+        Ok(stats)
+    }
+
+    /// 3-tier TTL reclamation with monotonic `expired_watermark` persistence in `MANIFEST`:
+    /// - Tier 1: Zero-IO whole-file drop for `.rxf` files strictly older than the effective cutoff.
+    /// - Tier 2: Partial-file compaction rewrite stripping expired points from straddling files.
+    /// - Tier 3: Monotonic `expired_watermark` advance in `MANIFEST` preventing data resurrection.
+    pub fn reclaim_expired(&self, now_ms: Timestamp) -> Result<TtlReclaimStats> {
+        let _guard = self.compaction_lock.lock().unwrap();
+        let policy = self.ttl_policy.lock().unwrap().clone();
+        let devices = self.catalog.lock().unwrap().all_devices();
+
+        let mut stats = TtlReclaimStats::default();
+        let mut dev_cutoffs: std::collections::HashMap<DeviceId, Timestamp> =
+            std::collections::HashMap::new();
+        let mut table_cutoffs: std::collections::HashMap<TableId, Timestamp> =
+            std::collections::HashMap::new();
+
+        for d in &devices {
+            if let Some(cutoff) = policy.expired_cutoff(d.table_id, d.device_id, now_ms) {
+                dev_cutoffs.insert(d.device_id, cutoff);
+                table_cutoffs
+                    .entry(d.table_id)
+                    .and_modify(|cur| *cur = (*cur).min(cutoff))
+                    .or_insert(cutoff);
+            }
+        }
+
+        for (&tid, &ttl_ms) in &policy.table_ttls {
+            let cutoff = now_ms.saturating_sub(ttl_ms);
+            table_cutoffs.entry(tid).or_insert(cutoff);
+        }
+
+        if dev_cutoffs.is_empty() && table_cutoffs.is_empty() {
+            return Ok(stats);
+        }
+
+        let max_cutoff = dev_cutoffs
+            .values()
+            .chain(table_cutoffs.values())
+            .copied()
+            .max()
+            .unwrap_or(i64::MIN);
+        let conservative_cutoff = dev_cutoffs
+            .values()
+            .chain(table_cutoffs.values())
+            .copied()
+            .min()
+            .unwrap_or(i64::MIN);
+
+        let files_snapshot = self.manifest.lock().unwrap().state.files.clone();
+        let tombstones_snapshot = self.tombstones.lock().unwrap().all().to_vec();
+
+        // Tier 1: Zero-IO whole-file drop
+        let mut tier1_edits = Vec::new();
+        let mut tier1_paths = Vec::new();
+        let mut tier2_candidates = Vec::new();
+
+        for f in files_snapshot.values() {
+            if f.max_time <= conservative_cutoff {
+                tier1_edits.push(VersionEdit::RemoveFile(f.file_id));
+                tier1_paths.push(self.rxf_root.join(&f.rel_path));
+                stats.files_dropped += 1;
+            } else if f.min_time <= max_cutoff {
+                tier2_candidates.push(f.clone());
+            }
+        }
+
+        if !tier1_edits.is_empty() {
+            self.manifest.lock().unwrap().commit_edits(tier1_edits)?;
+            for p in tier1_paths {
+                let _ = fs::remove_file(p);
+            }
+        }
+
+        // Tier 2: Rewrite partial-overlap files to physically strip expired rows
+        for f in tier2_candidates {
+            let task = CompactionTask {
+                partition_id: f.partition_id,
+                is_cross_space: false,
+                input_files: vec![f.clone()],
+            };
+            let new_file_id = self.manifest.lock().unwrap().allocate_file_id();
+            let (new_meta_opt, dropped) = execute_compaction_task(
+                &self.rxf_root,
+                &task,
+                new_file_id,
+                self.config.rxf_options.clone(),
+                |dev_id, col_id, ts| {
+                    if let Some(&cutoff) = dev_cutoffs.get(&dev_id) {
+                        if ts <= cutoff {
+                            return false;
+                        }
+                    }
+                    !tombstones_snapshot
+                        .iter()
+                        .any(|t| t.matches_point(dev_id, col_id, ts))
+                },
+            )?;
+            if dropped > 0 {
+                let mut edits = Vec::new();
+                if let Some(meta) = new_meta_opt {
+                    edits.push(VersionEdit::AddFile(meta));
+                }
+                edits.push(VersionEdit::RemoveFile(f.file_id));
+                self.manifest.lock().unwrap().commit_edits(edits)?;
+                let _ = fs::remove_file(self.rxf_root.join(&f.rel_path));
+                stats.files_compacted += 1;
+                stats.rows_purged += dropped;
+            } else if let Some(unused_meta) = new_meta_opt {
+                let _ = fs::remove_file(self.rxf_root.join(&unused_meta.rel_path));
+            }
+        }
+
+        // Tier 3: Persist monotonic expired_watermark updates to MANIFEST
+        let mut wm_edits = Vec::new();
+        {
+            let manifest = self.manifest.lock().unwrap();
+            for (tid, cutoff) in table_cutoffs {
+                let prev = manifest.state.expired_watermarks.get(&tid).copied();
+                if prev.map_or(true, |p| cutoff > p) {
+                    wm_edits.push(VersionEdit::UpdateExpiredWatermark {
+                        table_id: tid,
+                        watermark: cutoff,
+                    });
+                }
+            }
+        }
+        if !wm_edits.is_empty() {
+            stats.watermarks_updated = wm_edits.len();
+            self.manifest.lock().unwrap().commit_edits(wm_edits)?;
+        }
+
+        Ok(stats)
+    }
+
     /// Sub-microsecond `LAST(col)` query: hits in-memory `LastValueCache` first,
     /// falls back to zero-decode `.rxf` ChunkStatistics on cold restart.
+    /// Automatically falls back to filtered scan when `.del` tombstones or TTL watermarks overlap.
     pub fn query_last(&self, device_path: &str, col_id: ColumnId) -> Result<Option<(Timestamp, f64)>> {
-        let device_id = {
+        let (device_id, table_id) = {
             let cat = self.catalog.lock().unwrap();
-            cat.get_device(device_path)
-                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?
-                .device_id
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            (dev.device_id, dev.table_id)
         };
+
+        let needs_filter = self
+            .tombstones
+            .lock()
+            .unwrap()
+            .has_overlap(device_id, col_id, i64::MIN, i64::MAX)
+            || self.expired_watermark(table_id).is_some();
+
+        if needs_filter {
+            let (ts, col) = self.query_range(device_path, col_id, i64::MIN, i64::MAX)?;
+            if ts.is_empty() {
+                return Ok(None);
+            }
+            let last_idx = ts.len() - 1;
+            let last_val = match col {
+                ColumnData::Float64(v) => Some(v[last_idx]),
+                ColumnData::Float32(v) => Some(v[last_idx] as f64),
+                ColumnData::Int64(v) => Some(v[last_idx] as f64),
+                ColumnData::Int32(v) => Some(v[last_idx] as f64),
+                _ => None,
+            };
+            return Ok(last_val.map(|v| (ts[last_idx], v)));
+        }
 
         if let Some(hit) = self.memtable.get_last_value(device_id, col_id) {
             return Ok(Some(hit));
@@ -456,7 +800,8 @@ impl RexEngine {
         Ok(best)
     }
 
-    /// Queries raw `(timestamps, ColumnData)` across both persisted `.rxf` files and active MemTable.
+    /// Queries raw `(timestamps, ColumnData)` across both persisted `.rxf` files and active MemTable,
+    /// filtering out `.del` tombstones and points at/before monotonic `expired_watermark`.
     /// Subject to L3 (`CircuitBreak95`) read circuit-breaker under extreme memory pressure.
     pub fn query_range(
         &self,
@@ -467,7 +812,7 @@ impl RexEngine {
     ) -> Result<(Vec<Timestamp>, ColumnData)> {
         self.check_read_circuit_breaker()?;
 
-        let (device_id, col_dt) = {
+        let (device_id, table_id, col_dt) = {
             let cat = self.catalog.lock().unwrap();
             let dev = cat
                 .get_device(device_path)
@@ -478,8 +823,17 @@ impl RexEngine {
             let col = tpl
                 .column_by_id(col_id)
                 .ok_or_else(|| RexError::SchemaMismatch(format!("Column {col_id} not in template")))?;
-            (dev.device_id, col.data_type)
+            (dev.device_id, dev.table_id, col.data_type)
         };
+
+        let watermark = self.expired_watermark(table_id);
+        let eff_start = match watermark {
+            Some(wm) => start_ts.max(wm.saturating_add(1)),
+            None => start_ts,
+        };
+        if eff_start > end_ts {
+            return Ok((Vec::new(), ColumnData::empty_of(col_dt)));
+        }
 
         let files: Vec<FileMeta> = self
             .manifest
@@ -488,7 +842,7 @@ impl RexEngine {
             .state
             .files
             .values()
-            .filter(|f| f.max_time >= start_ts && f.min_time <= end_ts)
+            .filter(|f| f.max_time >= eff_start && f.min_time <= end_ts)
             .cloned()
             .collect();
 
@@ -498,7 +852,7 @@ impl RexEngine {
             let full_path = self.rxf_root.join(&f.rel_path);
             let mut reader = RxfReader::open(&full_path)?;
             if let Ok((ts_vec, col_data)) =
-                reader.read_device_range(device_id, col_id, start_ts, end_ts)
+                reader.read_device_range(device_id, col_id, eff_start, end_ts)
             {
                 for (i, ts) in ts_vec.into_iter().enumerate() {
                     let pt = match &col_data {
@@ -516,14 +870,18 @@ impl RexEngine {
 
         let mem_pts = self
             .memtable
-            .query_column_range(device_id, col_id, start_ts, end_ts);
+            .query_column_range(device_id, col_id, eff_start, end_ts);
         for (ts, pt) in mem_pts {
             merged.insert(ts, pt);
         }
 
+        let tombstones = self.tombstones.lock().unwrap();
         let mut out_ts = Vec::with_capacity(merged.len());
         let mut out_col = ColumnData::empty_of(col_dt);
         for (ts, pt) in merged {
+            if tombstones.is_deleted(device_id, col_id, ts) {
+                continue;
+            }
             out_ts.push(ts);
             match (&mut out_col, pt) {
                 (ColumnData::Bool(v), ColumnDataPoint::Bool(x)) => v.push(x),
@@ -541,6 +899,7 @@ impl RexEngine {
 
     /// Energy-optimized `1m / 5m / 15m / 1h` rollup query:
     /// Merges disk `RollupRegion` blocks (Seq + Unseq) with live unflushed MemTable points.
+    /// Automatically falls back to filtered exact rollup when `.del` tombstones or TTL watermarks overlap.
     pub fn query_rollup(
         &self,
         device_path: &str,
@@ -551,12 +910,45 @@ impl RexEngine {
     ) -> Result<Vec<RollupBucket>> {
         self.check_read_circuit_breaker()?;
 
-        let device_id = {
+        let (device_id, table_id) = {
             let cat = self.catalog.lock().unwrap();
-            cat.get_device(device_path)
-                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?
-                .device_id
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            (dev.device_id, dev.table_id)
         };
+
+        let needs_filter = self
+            .tombstones
+            .lock()
+            .unwrap()
+            .has_overlap(device_id, col_id, start_ts, end_ts)
+            || self
+                .expired_watermark(table_id)
+                .is_some_and(|w| w >= start_ts);
+
+        if needs_filter {
+            let (ts_vec, col_data) = self.query_range(device_path, col_id, start_ts, end_ts)?;
+            let step = granularity.as_ms();
+            let mut exact: BTreeMap<Timestamp, RollupBucket> = BTreeMap::new();
+            for (i, ts) in ts_vec.into_iter().enumerate() {
+                let val_opt = match &col_data {
+                    ColumnData::Float64(v) => Some(v[i]),
+                    ColumnData::Float32(v) => Some(v[i] as f64),
+                    ColumnData::Int64(v) => Some(v[i] as f64),
+                    ColumnData::Int32(v) => Some(v[i] as f64),
+                    _ => None,
+                };
+                if let Some(val) = val_opt {
+                    let bts = align_bucket(ts, step, self.config.tz_offset_ms);
+                    exact
+                        .entry(bts)
+                        .and_modify(|cur| cur.update(ts, val))
+                        .or_insert_with(|| RollupBucket::new(bts, ts, val));
+                }
+            }
+            return Ok(exact.into_values().collect());
+        }
 
         let base_gran = granularity.base_granularity();
         let files: Vec<FileMeta> = self
@@ -634,7 +1026,7 @@ mod tests {
     #[cfg(any(windows, all(target_os = "linux", target_pointer_width = "64")))]
     use crate::guard::query_os_disk_space;
     use crate::guard::DiskSpaceInfo;
-    use rexdb_common::{DataType, MemoryPoolKind};
+    use rexdb_common::DataType;
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::sync::Barrier;
@@ -1115,6 +1507,231 @@ mod tests {
             .is_err());
         let last = engine.query_last(&dev.path, 0).unwrap().unwrap();
         assert_eq!(last.1, 12.3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m3_tombstone_delete_and_compaction_physical_purge() {
+        let dir = std::env::temp_dir().join("rexdb_m3_tombstone_purge");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+
+        {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+
+            // Write two Seq files in the same partition
+            for batch_idx in 0..2 {
+                let start = batch_idx * 50;
+                let ts: Vec<i64> = (start..start + 50).map(|i| base_ts + i * 5_000).collect();
+                let pw: Vec<f64> = (start..start + 50).map(|i| i as f64).collect();
+                let en: Vec<f64> = vec![100.0; 50];
+                engine
+                    .write_batch(
+                        "root.st1.inv01",
+                        ts,
+                        vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(en))],
+                    )
+                    .unwrap();
+                engine.flush().unwrap();
+            }
+            assert_eq!(engine.active_file_count(), 2);
+
+            // Delete the last 20 points (indices 80..100)
+            engine
+                .delete_range(
+                    "root.st1.inv01",
+                    None,
+                    base_ts + 80 * 5_000,
+                    base_ts + 99 * 5_000,
+                )
+                .unwrap();
+
+            let (rt, _) = engine
+                .query_range("root.st1.inv01", 0, base_ts, base_ts + 1_000_000)
+                .unwrap();
+            assert_eq!(rt.len(), 80);
+            let last = engine.query_last("root.st1.inv01", 0).unwrap().unwrap();
+            assert_eq!(last.1, 79.0);
+        }
+
+        // Reopen: tombstones.del must persist across restart, and compact() must physically purge rows
+        let recovered = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let (rt_reopen, _) = recovered
+            .query_range("root.st1.inv01", 0, base_ts, base_ts + 1_000_000)
+            .unwrap();
+        assert_eq!(rt_reopen.len(), 80);
+
+        let cstats = recovered.compact().unwrap();
+        assert_eq!(cstats.inner_compactions, 1);
+        assert_eq!(cstats.input_files, 2);
+        assert_eq!(cstats.output_files, 1);
+        // 20 rows * 2 columns = 40 data points physically stripped
+        assert_eq!(cstats.rows_dropped, 40);
+        assert_eq!(recovered.active_file_count(), 1);
+
+        let (rt_after, _) = recovered
+            .query_range("root.st1.inv01", 0, base_ts, base_ts + 1_000_000)
+            .unwrap();
+        assert_eq!(rt_after.len(), 80);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m3_cross_space_and_inner_space_compaction() {
+        let dir = std::env::temp_dir().join("rexdb_m3_compaction");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+
+        // Batch 1 (later timestamps -> Seq)
+        let ts2: Vec<i64> = (180..360).map(|i| base_ts + i * 5_000).collect();
+        engine
+            .write_batch(
+                "root.st1.inv01",
+                ts2,
+                vec![
+                    (0, ColumnData::Float64(vec![20.0; 180])),
+                    (1, ColumnData::Float64(vec![200.0; 180])),
+                ],
+            )
+            .unwrap();
+        // Batch 2 (earlier timestamps -> Unseq)
+        let ts1: Vec<i64> = (0..180).map(|i| base_ts + i * 5_000).collect();
+        engine
+            .write_batch(
+                "root.st1.inv01",
+                ts1,
+                vec![
+                    (0, ColumnData::Float64(vec![10.0; 180])),
+                    (1, ColumnData::Float64(vec![100.0; 180])),
+                ],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+        assert_eq!(engine.active_file_count(), 2);
+
+        // DiskMode::Degraded must pause compaction
+        engine.set_disk_mode(DiskMode::Degraded);
+        let paused = engine.compact().unwrap();
+        assert_eq!(paused.cross_compactions, 0);
+        assert_eq!(engine.active_file_count(), 2);
+
+        // Restore Normal -> Cross-Space Compaction merges Unseq + Seq into 1 clean sorted Seq file
+        engine.set_disk_mode(DiskMode::Normal);
+        let cstats = engine.compact().unwrap();
+        assert_eq!(cstats.cross_compactions, 1);
+        assert_eq!(cstats.input_files, 2);
+        assert_eq!(cstats.output_files, 1);
+        assert_eq!(engine.active_file_count(), 1);
+
+        let r1h = engine
+            .query_rollup(
+                "root.st1.inv01",
+                0,
+                RollupGranularity::OneHour,
+                base_ts,
+                base_ts + 3_600_000,
+            )
+            .unwrap();
+        assert_eq!(r1h.len(), 1);
+        assert!((r1h[0].avg() - 15.0).abs() < 1e-6);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_m3_multilevel_ttl_reclamation_and_monotonic_watermark() {
+        let dir = std::env::temp_dir().join("rexdb_m3_ttl_watermark");
+        let _ = fs::remove_dir_all(&dir);
+        let day_ms: i64 = 86_400_000;
+        let t_day1: i64 = 1_765_814_400_000;
+        let t_day2: i64 = t_day1 + day_ms;
+        let t_day3: i64 = t_day1 + 2 * day_ms;
+        let expected_cutoff = t_day2 + 6 * 3_600_000;
+
+        {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+
+            // Partition 1 (day 1): completely <= cutoff -> Tier-1 zero-IO whole-file drop
+            engine
+                .write_batch(
+                    "root.st1.inv01",
+                    vec![t_day1 + 1_000, t_day1 + 2_000],
+                    vec![
+                        (0, ColumnData::Float64(vec![1.0, 2.0])),
+                        (1, ColumnData::Float64(vec![10.0, 20.0])),
+                    ],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+
+            // Partition 2 (day 2): straddles cutoff (t_day2+1s <= cutoff < t_day2+12h) -> Tier-2 partial drop
+            engine
+                .write_batch(
+                    "root.st1.inv01",
+                    vec![t_day2 + 1_000, t_day2 + 12 * 3_600_000],
+                    vec![
+                        (0, ColumnData::Float64(vec![3.0, 4.0])),
+                        (1, ColumnData::Float64(vec![30.0, 40.0])),
+                    ],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            assert_eq!(engine.active_file_count(), 2);
+
+            // Global TTL = 10 days, Table 1 TTL = 1 day (Table overrides Global)
+            engine.set_global_ttl(Some(10 * day_ms));
+            engine.set_table_ttl(1, day_ms);
+
+            // now = t_day3 + 6h -> cutoff = t_day2 + 6h
+            let now_ms = t_day3 + 6 * 3_600_000;
+            let rstats = engine.reclaim_expired(now_ms).unwrap();
+            assert_eq!(rstats.files_dropped, 1);
+            assert_eq!(rstats.files_compacted, 1);
+            assert_eq!(rstats.watermarks_updated, 1);
+            assert_eq!(engine.active_file_count(), 1);
+
+            // Only the t_day2 + 12h point survives
+            let (rt, _) = engine
+                .query_range("root.st1.inv01", 0, 0, t_day3 + day_ms)
+                .unwrap();
+            assert_eq!(rt, vec![t_day2 + 12 * 3_600_000]);
+
+            // Anti-resurrection: writing a point <= expired_watermark must be rejected
+            assert!(engine
+                .write_batch(
+                    "root.st1.inv01",
+                    vec![t_day1 + 5_000],
+                    vec![
+                        (0, ColumnData::Float64(vec![99.0])),
+                        (1, ColumnData::Float64(vec![99.0])),
+                    ],
+                )
+                .is_err());
+        }
+
+        // Reopen: monotonic expired_watermark must persist in MANIFEST
+        let recovered = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        assert_eq!(recovered.expired_watermark(1), Some(expected_cutoff));
+        assert!(recovered
+            .write_batch(
+                "root.st1.inv01",
+                vec![t_day1 + 5_000],
+                vec![
+                    (0, ColumnData::Float64(vec![99.0])),
+                    (1, ColumnData::Float64(vec![99.0])),
+                ],
+            )
+            .is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
