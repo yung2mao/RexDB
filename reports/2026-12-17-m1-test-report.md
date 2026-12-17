@@ -545,3 +545,201 @@ M3 范围：Inner / Cross Compaction、`.del` 清理、三级 TTL 回收与 `exp
 14.5 节的状态更新：能源曲线与 `FILL`、`COUNTER_DELTA`、`INTEGRAL`、按 TAG 聚合、SQL 执行均由本轮 4 个测试覆盖并通过。**DataFusion 仍未接入**（所有 crate 清单中无 `datafusion` / `arrow` / `sqlparser`），Dirty Bucket 融合与免解码统计下推仍未确认。
 
 本轮只执行了指定的两条命令，没有重跑 3 轮稳定性复测和能源基准。
+
+---
+
+## 15. M4 测试记录（2026-12-17，Windows + Linux）
+
+执行命令（两个平台相同）：
+
+```bash
+cargo check --workspace --all-targets
+cargo test --workspace -- --nocapture
+cargo run --release -p rexdb-storage --example edge_memory_soak
+```
+
+### 15.1 结论
+
+**三条命令在两个平台都成功退出。但 soak 示例的输出暴露出两个实质问题：默认配置下它没有触发自动刷盘和 Compaction；进程真实内存是配置预算的两倍多，且 Compaction 的内存完全不受预算约束。**
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，0 warnings | 退出码 0，0 errors，0 warnings（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 0，**31 通过 / 0 失败** | 退出码 0，**31 通过 / 0 失败** |
+| `cargo run --release -p rexdb-storage --example edge_memory_soak` | 退出码 0 | 退出码 0 |
+
+### 15.2 测试分布（两个平台一致，共 31）
+
+| crate | 通过 | 较 M3 |
+|---|---|---|
+| `rexdb-common` | 1 | — |
+| `rexdb-encoding` | 8 | — |
+| `rexdb-file` | 2 | — |
+| `rexdb-query` | 4 | — |
+| `rexdb-schema` | 3 | +1（`test_m4_auth_rbac_path_and_tenant_tag_acl`） |
+| `rexdb-server` | 3 | 新 crate（HTTP + ILP 写入与 SQL 查询、RBAC/ACL、多客户端并发写入） |
+| `rexdb-storage` | 10 | — |
+
+### 15.3 soak 示例输出
+
+| 指标 | Windows | Linux |
+|---|---|---|
+| 配置预算 | 64 MB | 64 MB |
+| 写入点数 | 2,160,000 | 2,160,000 |
+| 写入耗时 / 吞吐 | 0.50 s / 4.28 M pts/sec | 0.71 s / 3.04 M pts/sec |
+| 内存池统计的峰值 | 17.85 MB | 17.85 MB |
+| Compaction | `inner: 0, cross: 0, input_files: 0, output_files: 0`，0.03 ms，active files: 1 | 同左 |
+| 100 设备 15m 查询 | 2,000 桶，105.50 ms | 2,000 桶，39.34 ms |
+| **进程真实峰值内存** | **145.7 MiB** | **138.9 MiB**（直跑 3 次一致） |
+
+Windows 的峰值内存是轮询进程 Working Set 得到的；Linux 用 `getrusage` 和 `/proc` 采样，两种方法结果一致。
+
+### 15.4 问题一：默认配置下 soak 没有“泡”到
+
+示例的文档注释写的是 “triggering automatic flushes, compaction, and 15m rollup queries”。实际：
+
+- 内存池峰值 17.85 MB，远低于 64 MB 预算，写入过程中不会触发 75% 水位自动刷盘。
+- Compaction 统计全为 0：只有末尾显式 `flush()` 产生的那 1 个文件，没有东西可合并。
+- 整个过程 0.5~0.7 秒。
+
+用示例自带的 `REXDB_MAX_MEM_MB` 环境变量扫描预算（Linux）：
+
+| 预算 | 内存池峰值 | Compaction 输入 → 输出文件数 | 写入吞吐 | 写入阶段 RSS 平台 | 全程峰值 RSS |
+|---|---|---|---|---|---|
+| 64 MB（默认） | 17.85 MB | 0 → 0 | 3.74 M pts/sec | 无平台，一路涨到 139 | 138.9 MiB |
+| 16 MB | 4.78 MB | 4 → 1（641 ms） | 0.83 M pts/sec | 约 38~39 MiB | 138.4 MiB |
+| 8 MB | 2.39 MB | 8 → 1（615 ms） | 未采样 | 未采样 | 未采样 |
+| 4 MB | 1.20 MB | 15 → 1（608 ms） | 3.73 M pts/sec | 约 11 MiB | 139.2 MiB |
+| 2 MB | 0.59 MB | 30 → 1（656 ms） | 未采样 | 未采样 | 未采样 |
+
+Compaction 本身工作正常：预算越小，自动刷盘越频繁，合并的文件越多，最终都收敛到 1 个活动文件。但要让默认参数的示例达到注释所述的效果，需要把默认预算调到 16 MB 左右，或者把数据量放大约 4 倍。
+
+Windows 上 64 / 16 / 4 MB 三档的峰值内存分别是 145.7 / 143.6 / 142.0 MiB，16 和 4 MB 档的写入阶段平台约 28 / 14 MiB，走势与 Linux 一致。
+
+### 15.5 问题二：`max_memory_bytes` 不是真实的内存上限
+
+这是比问题一更重要的发现，有两条独立的证据。
+
+**A. MemTable 的内存记账比实际占用低约 8 倍。**
+
+- 记账：`memtable.rs:121` 按 `batch.raw_byte_size()` 向 `WriteBufferPool` 申请配额，本示例每行 52 字节（时间戳 8 + 5 个 f64 + 1 个 i32）。
+- 实际存储：`memtable.rs:55` 的 `BTreeMap<Timestamp, HashMap<ColumnId, TypedValue>>`，每行是一个堆分配的 `HashMap<ColumnId, TypedValue>`，每个值是一个 `TypedValue` 枚举（按 Rust 布局估算约 24~32 字节，未用 `size_of` 实测）。
+- 实测：内存池统计峰值 17.85 MB，同期进程 RSS 139 MiB，比值 7.8。
+- RSS 时间线证实峰值出现在写入阶段：64 MB 档 RSS 从 0 线性涨到 139 MiB，耗时 0.4 s，此时写入还没结束；16 MB 档因自动刷盘把 RSS 压在 39 MiB 左右，内存池只有 4.78 MB，比值同样是 8 左右。
+
+**B. Compaction 的内存完全不受预算约束。**
+
+- `engine.rs:532` 的配额申请量是 `(comp_limit / 4).max(1).min(64 KiB)`，最多 64 KiB，只是个占位，与实际占用无关。
+- `compaction.rs:85` 起把一个合并任务的所有输入文件全部解码，逐点放进 `BTreeMap<Timestamp, ColumnDataPoint>`，再整体重建。
+- 实测：16 MB 档写入阶段 RSS 稳定在 39 MiB，进入 Compaction 后 0.2 秒内涨到 138 MiB；4 MB 档从 11 MiB 涨到 139 MiB。**峰值与预算无关，只取决于一次合并的数据总量。**
+
+两条叠加的后果：架构文档 1.2 节写的“`--max-memory` 字节级强约束”“最低 128MB~256MB 稳定读写”，在当前实现下不成立。文档 7.1 节提到的 `#[global_allocator]` RSS 兜底也不存在：全仓库没有 `global_allocator`。
+
+### 15.6 M4 范围对照（架构文档第 13 节）
+
+M4 范围：`rexdb-server`（Arrow Flight SQL / HTTP / ILP、RBAC/ACL、TLS/mTLS、租户限流）及 `rexdb-cli repair`；S3/OSS 冷热分层、边云文件级同步、`.tsfile` / `.parquet` 导入导出。
+
+| 项目 | 状态 | 依据 |
+|---|---|---|
+| HTTP 接入 | 已实现，有测试 | `http.rs`，手写的 HTTP/1.1 解析和 Base64 |
+| InfluxDB Line Protocol | 已实现，有测试 | `ilp.rs` |
+| RBAC / ACL（路径级、租户 TAG 级） | 已实现，有测试 | `auth.rs`，`AuthStore` |
+| 多客户端并发写入 | 已实现，有测试 | `test_m4_server_concurrent_multiclient_ingestion` |
+| Arrow Flight SQL / gRPC | **未实现** | 无 `tonic` / `arrow` 依赖，源码中无 Flight / gRPC |
+| TLS / mTLS | **未实现** | 无 `rustls` / TLS 相关代码，纯 `TcpListener` 明文 |
+| 租户限流 | 未找到 | 无 rate limit 相关代码 |
+| `rexdb-cli repair` | **未实现** | 无 CLI crate；`main.rs` 68 行，只是启动服务器 |
+| S3/OSS 冷热分层、边云同步 | **未实现** | 无 S3 相关代码 |
+| `.tsfile` / `.parquet` 导入导出 | **未实现** | 无相关代码 |
+
+认证方式是 HTTP Basic（`http.rs:21`）。
+
+### 15.7 说明
+
+- 测试和 soak 在 Linux 上使用 `TMPDIR=/root/rexdb_tmp`（ext4 本地盘）。
+- soak 示例使用 `WalSyncMode::Async`，不是默认的 `Sync`，所以写入吞吐不能与 M1 的 `energy_bench` 直接比较。
+- Linux 测试机为共享机器，测试期间负载约 1.7。
+- 本轮没有改动任何项目代码；RSS 采样脚本在测试机 `/root/rss_timeline.py` 和本机临时目录。
+
+---
+
+## 16. M4 复测记录（2026-12-17 11:44 代码修改后，Windows + Linux）
+
+### 16.1 结论
+
+**三条命令在两个平台都通过，15 节的两个问题都有实质改善。** soak 在默认配置下真正触发了自动刷盘和 Compaction；真实峰值内存从约 139~146 MiB 降到 20~37 MiB。但 `max_memory_bytes` 仍然不是硬上限，Compaction 的内存仍未计入内存池。
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，0 warnings | 同左（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 0，**32 通过 / 0 失败** | 退出码 0，**32 通过 / 0 失败** |
+| `cargo run --release -p rexdb-storage --example edge_memory_soak` | 退出码 0 | 退出码 0 |
+
+测试数比上次多 1 个：`rexdb-server` 新增 `test_m4_server_tenant_rate_limiting`（4 个）。其余 crate 不变：`rexdb-common` 1、`rexdb-encoding` 8、`rexdb-file` 2、`rexdb-query` 4、`rexdb-schema` 3、`rexdb-storage` 10。
+
+### 16.2 本轮代码改动
+
+| 改动 | 位置 |
+|---|---|
+| MemTable 从逐行 `BTreeMap<Timestamp, HashMap<ColumnId, TypedValue>>` 改为列式 `ColumnTrack`（`Vec<Timestamp>` + `HashMap<ColumnId, ColumnData>`） | `memtable.rs:10` |
+| MemTable 记账从原始字节改为原始字节 × 1.25 | `memtable.rs:212` |
+| Compaction 从“全部输入解码到内存”改为按设备流式合并，一次只有一个设备在内存里 | `compaction.rs:63` |
+| soak 默认预算 64 MB → 16 MB，注释同步更新 | `edge_memory_soak.rs` |
+| 新增租户限流 | `rexdb-server` |
+| 新增 `rexdb-server repair` 子命令（校验全部文件并报告） | `main.rs:12` |
+
+### 16.3 soak 输出（默认配置，16 MB）
+
+| 指标 | Windows | Linux |
+|---|---|---|
+| 写入耗时 / 吞吐 | 0.26 s / 8.16 M pts/sec | 0.42 s / 5.15 M pts/sec |
+| 内存池统计的峰值 | 4.80 MB | 4.80 MB |
+| Compaction | `inner: 1, input_files: 5, output_files: 1`，564 ms | 同左，579 ms |
+| 100 设备 15m 查询 | 128.73 ms | 33.56 ms |
+| **进程真实峰值内存** | **25.9 MiB** | **19.9 MiB**（`getrusage` 直跑 3 次一致） |
+
+### 16.4 15.4 节问题一（默认配置没触发刷盘和 Compaction）：已解决
+
+默认 16 MB 下写入过程中自动刷盘 5 次，Compaction 合并 5 → 1。
+
+### 16.5 15.5 节问题二（`max_memory_bytes` 不是真实上限）：大幅改善，未完全解决
+
+不同预算下的实测（Linux，Windows 走势相同）：
+
+| 预算 | 内存池统计峰值 | Compaction 输入 → 输出 | 写入吞吐 | 峰值 RSS（Linux） | 峰值 Working Set（Windows） |
+|---|---|---|---|---|---|
+| 64 MB | 19.19 MB | 2 → 1 | 8.11 M pts/sec | 33.7 MiB | 36.9 MiB |
+| 16 MB（默认） | 4.80 MB | 5 → 1 | 8.36 M pts/sec | 19.9 MiB | 25.9 MiB |
+| 4 MB | 1.18 MB | 19 → 1 | 2.79 M pts/sec | 22.9 MiB | 27.2 MiB |
+
+修改前后对比：
+
+| | 修改前 | 修改后 |
+|---|---|---|
+| 64 MB 预算下峰值 RSS（Linux） | 138.9 MiB | 33.7 MiB |
+| 16 MB 预算下峰值 RSS（Linux） | 138.4 MiB | 19.9 MiB |
+| 内存池统计与 RSS 的比值 | 7.8× | 1.75× |
+| Compaction 阶段 RSS | 0.2 秒内从 39 MiB 冲到 138 MiB | 平缓增长，全程不超过 20 MiB |
+| 默认配置写入吞吐（Linux） | 3.04 M pts/sec | 5.15 M pts/sec（直跑 8.36） |
+
+RSS 时间线（Linux，16 MB 档）：写入阶段 RSS 在 1~8 MiB，Compaction 阶段从 9 MiB 线性涨到 20 MiB，然后落回 3 MiB。
+
+仍然存在的缺口：
+
+1. **Compaction 的内存没有计入内存池。** `engine.rs:532` 的配额申请量仍是 `(comp_limit / 4).max(1).min(64 KiB)`，最多 64 KiB 的占位。流式改造后单个设备的占用不大，所以这个示例里看不出问题；但一个设备的数据量越大，Compaction 的内存就越大，预算管不住。
+2. **4 MB 预算下峰值 RSS 是 22.9 MiB**，约为预算的 5.7 倍。绝对值不大，但说明预算约束的只是 MemTable 这一段，进程整体不受它约束。
+3. **没有 `#[global_allocator]` 兜底**，架构文档 7.1 节描述的 RSS 兜底机制仍然不存在。
+
+### 16.6 M4 范围对照更新
+
+| 项目 | 15.6 节状态 | 本轮 |
+|---|---|---|
+| 租户限流 | 未找到 | **已实现**，有测试 |
+| `rexdb-cli repair` | 未实现 | **已有 `rexdb-server repair` 子命令**；不是独立的 `rexdb-cli` crate，没有看到对应测试 |
+| Arrow Flight SQL / gRPC、TLS/mTLS | 未实现 | 未实现（无 `tonic`、`rustls` 依赖） |
+| S3/OSS 冷热分层、边云同步、`.tsfile` / `.parquet` 导入导出 | 未实现 | 未实现 |
+
+### 16.7 说明
+
+- Linux 直跑 3 次的墙钟时间分别是 1.73 / 3.46 / 1.12 秒，波动来自共享测试机，用户态 CPU 时间稳定在 0.72~0.76 秒。
+- 本轮没有改动任何项目代码。

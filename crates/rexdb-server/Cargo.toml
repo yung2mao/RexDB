@@ -1,0 +1,12 @@
+[package]
+name = "rexdb-server"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rexdb-common = { workspace = true }
+rexdb-file = { workspace = true }
+rexdb-schema = { workspace = true }
+rexdb-storage = { workspace = true }
+rexdb-query = { workspace = true }

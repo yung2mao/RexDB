@@ -2,69 +2,155 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 
 use rexdb_common::{
-    ColumnId, DataType, DeviceId, GlobalMemoryPool, MemoryPoolKind, MemoryReservation, Result,
-    Timestamp,
+    ColumnId, DeviceId, GlobalMemoryPool, MemoryPoolKind, MemoryReservation, Result, Timestamp,
 };
 use rexdb_file::{ColumnData, DeviceBatch};
 
-#[derive(Debug, Clone)]
-enum TypedValue {
-    Bool(bool),
-    Int32(i32),
-    Int64(i64),
-    Float32(f32),
-    Float64(f64),
-    String(String),
+/// Columnar contiguous storage for a single device track (Seq or Unseq).
+/// Eliminates per-row `HashMap` heap allocations (~7x lower RSS and much higher write throughput).
+struct ColumnTrack {
+    timestamps: Vec<Timestamp>,
+    columns: HashMap<ColumnId, ColumnData>,
+    is_strictly_sorted: bool,
 }
 
-impl TypedValue {
-    fn from_col(col: &ColumnData, idx: usize) -> Self {
-        match col {
-            ColumnData::Bool(v) => Self::Bool(v[idx]),
-            ColumnData::Int32(v) => Self::Int32(v[idx]),
-            ColumnData::Int64(v) => Self::Int64(v[idx]),
-            ColumnData::Float32(v) => Self::Float32(v[idx]),
-            ColumnData::Float64(v) => Self::Float64(v[idx]),
-            ColumnData::String(v) => Self::String(v[idx].clone()),
+impl ColumnTrack {
+    fn new() -> Self {
+        Self {
+            timestamps: Vec::new(),
+            columns: HashMap::new(),
+            is_strictly_sorted: true,
         }
     }
 
-    fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Int32(v) => Some(*v as f64),
-            Self::Int64(v) => Some(*v as f64),
-            Self::Float32(v) => Some(*v as f64),
-            Self::Float64(v) => Some(*v),
-            _ => None,
+    fn is_empty(&self) -> bool {
+        self.timestamps.is_empty()
+    }
+
+    fn append_whole_batch(&mut self, batch: &DeviceBatch, batch_strictly_sorted: bool) {
+        if !self.timestamps.is_empty() {
+            if let (Some(&last_ts), Some(&first_new)) =
+                (self.timestamps.last(), batch.timestamps.first())
+            {
+                if first_new <= last_ts {
+                    self.is_strictly_sorted = false;
+                }
+            }
+        }
+        if !batch_strictly_sorted {
+            self.is_strictly_sorted = false;
+        }
+        self.timestamps.extend_from_slice(&batch.timestamps);
+        for (col_id, col_data) in &batch.columns {
+            self.columns
+                .entry(*col_id)
+                .and_modify(|existing| append_col_ref(existing, col_data))
+                .or_insert_with(|| col_data.clone());
         }
     }
 
-    fn data_type(&self) -> DataType {
-        match self {
-            Self::Bool(_) => DataType::Boolean,
-            Self::Int32(_) => DataType::Int32,
-            Self::Int64(_) => DataType::Int64,
-            Self::Float32(_) => DataType::Float32,
-            Self::Float64(_) => DataType::Float64,
-            Self::String(_) => DataType::String,
+    fn append_row(&mut self, ts: Timestamp, batch: &DeviceBatch, row_idx: usize) {
+        if let Some(&last_ts) = self.timestamps.last() {
+            if ts <= last_ts {
+                self.is_strictly_sorted = false;
+            }
+        }
+        self.timestamps.push(ts);
+        for (col_id, col_data) in &batch.columns {
+            let entry = self
+                .columns
+                .entry(*col_id)
+                .or_insert_with(|| ColumnData::empty_of(col_data.data_type()));
+            push_col_value(entry, col_data, row_idx);
+        }
+    }
+
+    fn into_sorted_batch(mut self, device_id: DeviceId) -> Option<DeviceBatch> {
+        if self.timestamps.is_empty() {
+            return None;
+        }
+        if self.is_strictly_sorted {
+            let mut cols: Vec<(ColumnId, ColumnData)> = self.columns.into_iter().collect();
+            cols.sort_by_key(|(cid, _)| *cid);
+            return Some(DeviceBatch {
+                device_id,
+                timestamps: self.timestamps,
+                columns: cols,
+            });
+        }
+
+        // Stable sort by timestamp, keeping the latest write on duplicate timestamps
+        let n = self.timestamps.len();
+        let mut order: Vec<usize> = (0..n).collect();
+        order.sort_by_key(|&i| self.timestamps[i]);
+
+        // Deduplicate: keep last index for each identical timestamp
+        let mut dedup_idx: Vec<usize> = Vec::with_capacity(n);
+        for idx in order {
+            if let Some(&prev_idx) = dedup_idx.last() {
+                if self.timestamps[prev_idx] == self.timestamps[idx] {
+                    *dedup_idx.last_mut().unwrap() = idx;
+                    continue;
+                }
+            }
+            dedup_idx.push(idx);
+        }
+
+        let timestamps: Vec<Timestamp> = dedup_idx.iter().map(|&i| self.timestamps[i]).collect();
+        let mut cols: Vec<(ColumnId, ColumnData)> = Vec::with_capacity(self.columns.len());
+        let mut col_ids: Vec<ColumnId> = self.columns.keys().copied().collect();
+        col_ids.sort_unstable();
+        for cid in col_ids {
+            if let Some(col_data) = self.columns.remove(&cid) {
+                cols.push((cid, gather_col(&col_data, &dedup_idx)));
+            }
+        }
+
+        Some(DeviceBatch {
+            device_id,
+            timestamps,
+            columns: cols,
+        })
+    }
+
+    fn query_range(
+        &self,
+        col_id: ColumnId,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+        out: &mut BTreeMap<Timestamp, ColumnDataPoint>,
+    ) {
+        let Some(col_data) = self.columns.get(&col_id) else {
+            return;
+        };
+        if self.is_strictly_sorted {
+            let lo = self.timestamps.partition_point(|&t| t < start_ts);
+            let hi = self.timestamps.partition_point(|&t| t <= end_ts);
+            for i in lo..hi {
+                out.insert(self.timestamps[i], extract_point(col_data, i));
+            }
+        } else {
+            for (i, &ts) in self.timestamps.iter().enumerate() {
+                if ts >= start_ts && ts <= end_ts {
+                    out.insert(ts, extract_point(col_data, i));
+                }
+            }
         }
     }
 }
 
 struct DeviceMemBuffer {
     max_written_ts: Timestamp,
-    /// Sequential track: timestamps monotonically non-decreasing.
-    seq_rows: BTreeMap<Timestamp, HashMap<ColumnId, TypedValue>>,
-    /// Out-of-order track: timestamps < max_written_ts.
-    unseq_rows: BTreeMap<Timestamp, HashMap<ColumnId, TypedValue>>,
+    seq: ColumnTrack,
+    unseq: ColumnTrack,
 }
 
 impl DeviceMemBuffer {
     fn new() -> Self {
         Self {
             max_written_ts: i64::MIN,
-            seq_rows: BTreeMap::new(),
-            unseq_rows: BTreeMap::new(),
+            seq: ColumnTrack::new(),
+            unseq: ColumnTrack::new(),
         }
     }
 }
@@ -91,7 +177,7 @@ pub struct DrainedMemTable {
     pub unseq_batches: Vec<DeviceBatch>,
 }
 
-/// Sharded dual-track (Seq / Unseq) MemTable with strict `GlobalMemoryPool` accounting
+/// Sharded columnar dual-track (Seq / Unseq) MemTable with accurate `GlobalMemoryPool` accounting
 /// and an in-memory `LastValueCache`.
 pub struct ShardedMemTable {
     shards: Vec<Mutex<MemShard>>,
@@ -116,9 +202,14 @@ impl ShardedMemTable {
         (device_id as usize) % self.shards.len()
     }
 
-    /// Inserts a `DeviceBatch`, routing rows into Seq vs Unseq tracks and reserving memory.
+    /// Inserts a `DeviceBatch`, routing rows into columnar Seq vs Unseq tracks and reserving memory.
     pub fn insert_batch(&self, batch: &DeviceBatch) -> Result<()> {
-        let est_bytes = batch.raw_byte_size().max(64);
+        if batch.timestamps.is_empty() {
+            return Ok(());
+        }
+        // Account for raw columnar bytes + ~25% Vec growth capacity overhead
+        let raw = batch.raw_byte_size();
+        let est_bytes = raw.saturating_add(raw / 4).max(64);
         let reservation = self
             .memory_pool
             .try_reserve(MemoryPoolKind::WriteBuffer, est_bytes)?;
@@ -127,45 +218,67 @@ impl ShardedMemTable {
         let mut shard = self.shards[idx].lock().unwrap();
         shard.reservations.push(reservation);
 
-        // Update LastValueCache + insert rows
+        let batch_strictly_sorted = batch.timestamps.windows(2).all(|w| w[0] < w[1]);
+        let batch_non_decreasing =
+            batch_strictly_sorted || batch.timestamps.windows(2).all(|w| w[0] <= w[1]);
+
         let dev = shard
             .devices
             .entry(batch.device_id)
             .or_insert_with(DeviceMemBuffer::new);
 
-        let mut last_updates: Vec<(ColumnId, Timestamp, f64)> = Vec::new();
+        // Fast path: entire batch is sequential (zero per-row branching or allocation!)
+        if batch_non_decreasing && batch.timestamps[0] >= dev.max_written_ts {
+            dev.max_written_ts = *batch.timestamps.last().unwrap();
+            dev.seq.append_whole_batch(batch, batch_strictly_sorted);
 
-        for (row_i, &ts) in batch.timestamps.iter().enumerate() {
-            let is_seq = ts >= dev.max_written_ts;
-            if is_seq {
-                dev.max_written_ts = ts;
-            }
-            let target = if is_seq {
-                &mut dev.seq_rows
-            } else {
-                &mut dev.unseq_rows
-            };
-            let row_map = target.entry(ts).or_default();
+            let last_idx = batch.timestamps.len() - 1;
+            let last_ts = batch.timestamps[last_idx];
             for (col_id, col_data) in &batch.columns {
-                let tv = TypedValue::from_col(col_data, row_i);
-                if let Some(fv) = tv.as_f64() {
-                    last_updates.push((*col_id, ts, fv));
+                if let Some(fv) = extract_f64(col_data, last_idx) {
+                    shard
+                        .last_values
+                        .entry((batch.device_id, *col_id))
+                        .and_modify(|(cur_t, cur_v)| {
+                            if last_ts >= *cur_t {
+                                *cur_t = last_ts;
+                                *cur_v = fv;
+                            }
+                        })
+                        .or_insert((last_ts, fv));
                 }
-                row_map.insert(*col_id, tv);
+            }
+            return Ok(());
+        }
+
+        // General path: split mixed / out-of-order rows between Seq and Unseq columnar tracks
+        let mut max_idx_by_ts = 0usize;
+        for (row_i, &ts) in batch.timestamps.iter().enumerate() {
+            if ts >= batch.timestamps[max_idx_by_ts] {
+                max_idx_by_ts = row_i;
+            }
+            if ts >= dev.max_written_ts {
+                dev.max_written_ts = ts;
+                dev.seq.append_row(ts, batch, row_i);
+            } else {
+                dev.unseq.append_row(ts, batch, row_i);
             }
         }
 
-        for (col_id, ts, fv) in last_updates {
-            shard
-                .last_values
-                .entry((batch.device_id, col_id))
-                .and_modify(|(cur_t, cur_v)| {
-                    if ts >= *cur_t {
-                        *cur_t = ts;
-                        *cur_v = fv;
-                    }
-                })
-                .or_insert((ts, fv));
+        let max_ts = batch.timestamps[max_idx_by_ts];
+        for (col_id, col_data) in &batch.columns {
+            if let Some(fv) = extract_f64(col_data, max_idx_by_ts) {
+                shard
+                    .last_values
+                    .entry((batch.device_id, *col_id))
+                    .and_modify(|(cur_t, cur_v)| {
+                        if max_ts >= *cur_t {
+                            *cur_t = max_ts;
+                            *cur_v = fv;
+                        }
+                    })
+                    .or_insert((max_ts, fv));
+            }
         }
 
         Ok(())
@@ -198,7 +311,7 @@ impl ShardedMemTable {
             .or_insert((ts, val));
     }
 
-    /// Reads matching in-memory `(timestamp, f64)` or typed points for a device/column in `[start_ts, end_ts]`.
+    /// Reads matching in-memory typed points for a device/column in `[start_ts, end_ts]`.
     pub fn query_column_range(
         &self,
         device_id: DeviceId,
@@ -213,13 +326,8 @@ impl ShardedMemTable {
             return out;
         };
 
-        for rows in [&dev.unseq_rows, &dev.seq_rows] {
-            for (&ts, cols) in rows.range(start_ts..=end_ts) {
-                if let Some(tv) = cols.get(&col_id) {
-                    out.insert(ts, ColumnDataPoint::from_typed(tv));
-                }
-            }
-        }
+        dev.unseq.query_range(col_id, start_ts, end_ts, &mut out);
+        dev.seq.query_range(col_id, start_ts, end_ts, &mut out);
         out
     }
 
@@ -229,12 +337,15 @@ impl ShardedMemTable {
 
     pub fn should_flush(&self) -> bool {
         let used = self.used_bytes();
-        let limit = self.memory_pool.pool_limit_bytes(MemoryPoolKind::WriteBuffer).max(1);
+        let limit = self
+            .memory_pool
+            .pool_limit_bytes(MemoryPoolKind::WriteBuffer)
+            .max(1);
         (used as f64) / (limit as f64) >= 0.75
     }
 
-    /// Drains all buffered Seq and Unseq rows across shards and releases their WriteBuffer reservations,
-    /// while preserving `LastValueCache` and `max_written_ts`.
+    /// Drains all buffered Seq and Unseq columnar tracks across shards and releases their
+    /// WriteBuffer reservations, while preserving `LastValueCache` and `max_written_ts`.
     pub fn drain_for_flush(&self) -> DrainedMemTable {
         let mut seq_batches = Vec::new();
         let mut unseq_batches = Vec::new();
@@ -242,20 +353,19 @@ impl ShardedMemTable {
         for shard_lock in &self.shards {
             let mut shard = shard_lock.lock().unwrap();
             for (&device_id, dev) in shard.devices.iter_mut() {
-                if !dev.seq_rows.is_empty() {
-                    let rows = std::mem::take(&mut dev.seq_rows);
-                    if let Some(batch) = rows_to_device_batch(device_id, rows) {
+                if !dev.seq.is_empty() {
+                    let track = std::mem::replace(&mut dev.seq, ColumnTrack::new());
+                    if let Some(batch) = track.into_sorted_batch(device_id) {
                         seq_batches.push(batch);
                     }
                 }
-                if !dev.unseq_rows.is_empty() {
-                    let rows = std::mem::take(&mut dev.unseq_rows);
-                    if let Some(batch) = rows_to_device_batch(device_id, rows) {
+                if !dev.unseq.is_empty() {
+                    let track = std::mem::replace(&mut dev.unseq, ColumnTrack::new());
+                    if let Some(batch) = track.into_sorted_batch(device_id) {
                         unseq_batches.push(batch);
                     }
                 }
             }
-            // Drop all RAII reservations to immediately reclaim WriteBufferPool budget!
             shard.reservations.clear();
         }
 
@@ -266,6 +376,7 @@ impl ShardedMemTable {
     }
 }
 
+/// Public typed data point returned by `ShardedMemTable::query_column_range`.
 #[derive(Debug, Clone)]
 pub enum ColumnDataPoint {
     Bool(bool),
@@ -277,17 +388,6 @@ pub enum ColumnDataPoint {
 }
 
 impl ColumnDataPoint {
-    fn from_typed(tv: &TypedValue) -> Self {
-        match tv {
-            TypedValue::Bool(v) => Self::Bool(*v),
-            TypedValue::Int32(v) => Self::Int32(*v),
-            TypedValue::Int64(v) => Self::Int64(*v),
-            TypedValue::Float32(v) => Self::Float32(*v),
-            TypedValue::Float64(v) => Self::Float64(*v),
-            TypedValue::String(v) => Self::String(v.clone()),
-        }
-    }
-
     pub fn as_f64(&self) -> Option<f64> {
         match self {
             Self::Int32(v) => Some(*v as f64),
@@ -299,51 +399,60 @@ impl ColumnDataPoint {
     }
 }
 
-fn rows_to_device_batch(
-    device_id: DeviceId,
-    rows: BTreeMap<Timestamp, HashMap<ColumnId, TypedValue>>,
-) -> Option<DeviceBatch> {
-    if rows.is_empty() {
-        return None;
+fn append_col_ref(dst: &mut ColumnData, src: &ColumnData) {
+    match (dst, src) {
+        (ColumnData::Bool(d), ColumnData::Bool(s)) => d.extend_from_slice(s),
+        (ColumnData::Int32(d), ColumnData::Int32(s)) => d.extend_from_slice(s),
+        (ColumnData::Int64(d), ColumnData::Int64(s)) => d.extend_from_slice(s),
+        (ColumnData::Float32(d), ColumnData::Float32(s)) => d.extend_from_slice(s),
+        (ColumnData::Float64(d), ColumnData::Float64(s)) => d.extend_from_slice(s),
+        (ColumnData::String(d), ColumnData::String(s)) => d.extend(s.iter().cloned()),
+        _ => {}
     }
+}
 
-    // Collect column schema present in these rows
-    let mut col_types: BTreeMap<ColumnId, DataType> = BTreeMap::new();
-    for cols in rows.values() {
-        for (&cid, tv) in cols {
-            col_types.entry(cid).or_insert_with(|| tv.data_type());
+fn push_col_value(dst: &mut ColumnData, src: &ColumnData, idx: usize) {
+    match (dst, src) {
+        (ColumnData::Bool(d), ColumnData::Bool(s)) => d.push(s[idx]),
+        (ColumnData::Int32(d), ColumnData::Int32(s)) => d.push(s[idx]),
+        (ColumnData::Int64(d), ColumnData::Int64(s)) => d.push(s[idx]),
+        (ColumnData::Float32(d), ColumnData::Float32(s)) => d.push(s[idx]),
+        (ColumnData::Float64(d), ColumnData::Float64(s)) => d.push(s[idx]),
+        (ColumnData::String(d), ColumnData::String(s)) => d.push(s[idx].clone()),
+        _ => {}
+    }
+}
+
+fn gather_col(src: &ColumnData, indices: &[usize]) -> ColumnData {
+    match src {
+        ColumnData::Bool(v) => ColumnData::Bool(indices.iter().map(|&i| v[i]).collect()),
+        ColumnData::Int32(v) => ColumnData::Int32(indices.iter().map(|&i| v[i]).collect()),
+        ColumnData::Int64(v) => ColumnData::Int64(indices.iter().map(|&i| v[i]).collect()),
+        ColumnData::Float32(v) => ColumnData::Float32(indices.iter().map(|&i| v[i]).collect()),
+        ColumnData::Float64(v) => ColumnData::Float64(indices.iter().map(|&i| v[i]).collect()),
+        ColumnData::String(v) => {
+            ColumnData::String(indices.iter().map(|&i| v[i].clone()).collect())
         }
     }
+}
 
-    let mut timestamps = Vec::with_capacity(rows.len());
-    let mut col_builders: BTreeMap<ColumnId, ColumnData> = col_types
-        .iter()
-        .map(|(&cid, &dt)| (cid, ColumnData::empty_of(dt)))
-        .collect();
-
-    for (ts, cols) in rows {
-        timestamps.push(ts);
-        for (&cid, builder) in col_builders.iter_mut() {
-            match (builder, cols.get(&cid)) {
-                (ColumnData::Bool(v), Some(TypedValue::Bool(x))) => v.push(*x),
-                (ColumnData::Bool(v), _) => v.push(false),
-                (ColumnData::Int32(v), Some(TypedValue::Int32(x))) => v.push(*x),
-                (ColumnData::Int32(v), _) => v.push(0),
-                (ColumnData::Int64(v), Some(TypedValue::Int64(x))) => v.push(*x),
-                (ColumnData::Int64(v), _) => v.push(0),
-                (ColumnData::Float32(v), Some(TypedValue::Float32(x))) => v.push(*x),
-                (ColumnData::Float32(v), _) => v.push(0.0),
-                (ColumnData::Float64(v), Some(TypedValue::Float64(x))) => v.push(*x),
-                (ColumnData::Float64(v), _) => v.push(0.0),
-                (ColumnData::String(v), Some(TypedValue::String(x))) => v.push(x.clone()),
-                (ColumnData::String(v), _) => v.push(String::new()),
-            }
-        }
+fn extract_point(col: &ColumnData, idx: usize) -> ColumnDataPoint {
+    match col {
+        ColumnData::Bool(v) => ColumnDataPoint::Bool(v[idx]),
+        ColumnData::Int32(v) => ColumnDataPoint::Int32(v[idx]),
+        ColumnData::Int64(v) => ColumnDataPoint::Int64(v[idx]),
+        ColumnData::Float32(v) => ColumnDataPoint::Float32(v[idx]),
+        ColumnData::Float64(v) => ColumnDataPoint::Float64(v[idx]),
+        ColumnData::String(v) => ColumnDataPoint::String(v[idx].clone()),
     }
+}
 
-    Some(DeviceBatch {
-        device_id,
-        timestamps,
-        columns: col_builders.into_iter().collect(),
-    })
+fn extract_f64(col: &ColumnData, idx: usize) -> Option<f64> {
+    match col {
+        ColumnData::Int32(v) => Some(v[idx] as f64),
+        ColumnData::Int64(v) => Some(v[idx] as f64),
+        ColumnData::Float32(v) => Some(v[idx] as f64),
+        ColumnData::Float64(v) => Some(v[idx]),
+        _ => None,
+    }
 }

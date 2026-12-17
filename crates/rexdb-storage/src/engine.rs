@@ -1011,6 +1011,41 @@ impl RexEngine {
     pub fn active_file_count(&self) -> usize {
         self.manifest.lock().unwrap().state.files.len()
     }
+
+    /// Verifies every active `.rxf` file registered in `MANIFEST` by opening it
+    /// and validating its Header, Footer CRC32, and IndexRegion CRC32.
+    pub fn verify_all_files(&self) -> Result<VerifyReport> {
+        let files: Vec<FileMeta> = self
+            .manifest
+            .lock()
+            .unwrap()
+            .state
+            .files
+            .values()
+            .cloned()
+            .collect();
+        let mut report = VerifyReport {
+            total_files: files.len(),
+            ok_files: 0,
+            corrupted_files: Vec::new(),
+        };
+        for f in files {
+            let full_path = self.rxf_root.join(&f.rel_path);
+            match RxfReader::open(&full_path) {
+                Ok(_) => report.ok_files += 1,
+                Err(e) => report.corrupted_files.push((f.rel_path, e.to_string())),
+            }
+        }
+        Ok(report)
+    }
+}
+
+/// Result of `RexEngine::verify_all_files()` used by offline `rexdb-server repair`.
+#[derive(Debug, Clone)]
+pub struct VerifyReport {
+    pub total_files: usize,
+    pub ok_files: usize,
+    pub corrupted_files: Vec<(String, String)>,
 }
 
 fn current_unix_ms() -> Timestamp {

@@ -1,0 +1,586 @@
+use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::Path;
+use std::sync::{Arc, RwLock};
+
+use rexdb_common::{Result, RexError};
+
+const REC_CREATE_ROLE: u8 = 1;
+const REC_GRANT_RULE: u8 = 2;
+const REC_CREATE_USER: u8 = 3;
+const REC_GRANT_ROLE: u8 = 4;
+const REC_SET_USER_DISABLED: u8 = 5;
+
+/// Access privilege levels enforced by `AuthStore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum Privilege {
+    Read = 1,
+    Write = 2,
+    Delete = 3,
+    Admin = 4,
+}
+
+impl Privilege {
+    fn from_u8(v: u8) -> Option<Self> {
+        match v {
+            1 => Some(Self::Read),
+            2 => Some(Self::Write),
+            3 => Some(Self::Delete),
+            4 => Some(Self::Admin),
+            _ => None,
+        }
+    }
+}
+
+/// Resource scope for fine-grained IIoT / multi-tenant ACLs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AclScope {
+    /// Full instance access (`*`).
+    Global,
+    /// Tree path prefix match (e.g. `"root.st01."` matches `"root.st01.inv01"`).
+    PathPrefix(String),
+    /// Table-level access (`tbl::<table>/...`).
+    Table(String),
+    /// Multi-tenant Tag-level access (`tbl::<table>/.../<tag_key>=<tag_val>`).
+    TenantTag {
+        table: String,
+        tag_key: String,
+        tag_val: String,
+    },
+}
+
+impl AclScope {
+    pub fn matches_target(&self, target_path: &str) -> bool {
+        match self {
+            AclScope::Global => true,
+            AclScope::PathPrefix(prefix) => {
+                if let Some(base) = prefix.strip_suffix('*') {
+                    target_path.starts_with(base)
+                } else {
+                    target_path == prefix || target_path.starts_with(&format!("{prefix}."))
+                }
+            }
+            AclScope::Table(table) => {
+                target_path == table || target_path.starts_with(&format!("tbl::{table}/"))
+            }
+            AclScope::TenantTag {
+                table,
+                tag_key,
+                tag_val,
+            } => {
+                if !target_path.starts_with(&format!("tbl::{table}/")) {
+                    return false;
+                }
+                let needle = format!("/{tag_key}={tag_val}");
+                target_path.ends_with(&needle) || target_path.contains(&format!("{needle}/"))
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AclRule {
+    pub scope: AclScope,
+    pub privilege: Privilege,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Role {
+    pub name: String,
+    pub rules: Vec<AclRule>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserRecord {
+    pub username: String,
+    pub salt: String,
+    pub password_hash: String,
+    pub roles: Vec<String>,
+    pub disabled: bool,
+}
+
+/// Authenticated user session passed into `AuthStore::authorize`.
+#[derive(Debug, Clone)]
+pub struct AuthSession {
+    pub username: String,
+    pub roles: Vec<String>,
+}
+
+/// Immutable snapshot cloned via `Arc` on hot authorization paths.
+#[derive(Debug, Clone, Default)]
+struct AuthSnapshot {
+    roles: HashMap<String, Role>,
+    users: HashMap<String, UserRecord>,
+}
+
+/// Persistent RBAC + Path/Table/Tenant-Tag ACL store backed by CRC32-protected `auth.wal`.
+pub struct AuthStore {
+    wal_file: std::sync::Mutex<File>,
+    snapshot: RwLock<Arc<AuthSnapshot>>,
+}
+
+impl AuthStore {
+    pub fn open(data_dir: impl AsRef<Path>) -> Result<Self> {
+        let dir = data_dir.as_ref();
+        fs::create_dir_all(dir)?;
+        let wal_path = dir.join("auth.wal");
+
+        let mut snap = AuthSnapshot::default();
+        if wal_path.exists() {
+            let mut raw = Vec::new();
+            File::open(&wal_path)?.read_to_end(&mut raw)?;
+            let mut pos = 0usize;
+            let mut valid_end = 0usize;
+
+            while pos + 9 <= raw.len() {
+                let len = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+                let expected_crc = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
+                let kind = raw[pos + 8];
+                let rec_end = pos + 9 + len;
+                if rec_end > raw.len() {
+                    break;
+                }
+                let payload = &raw[pos + 9..rec_end];
+                let actual_crc = crc32fast::hash(payload);
+                if expected_crc != actual_crc {
+                    if rec_end == raw.len() {
+                        break;
+                    }
+                    return Err(RexError::ChecksumMismatch {
+                        expected: expected_crc,
+                        actual: actual_crc,
+                    });
+                }
+                apply_auth_record(&mut snap, kind, payload)?;
+                pos = rec_end;
+                valid_end = pos;
+            }
+
+            if valid_end < raw.len() {
+                let f = OpenOptions::new().write(true).open(&wal_path)?;
+                f.set_len(valid_end as u64)?;
+                f.sync_all()?;
+            }
+        }
+
+        #[cfg(unix)]
+        let created_new = !wal_path.exists();
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .read(true)
+            .open(&wal_path)?;
+        #[cfg(unix)]
+        if created_new {
+            if let Ok(dir_file) = File::open(dir) {
+                let _ = dir_file.sync_all();
+            }
+        }
+
+        Ok(Self {
+            wal_file: std::sync::Mutex::new(file),
+            snapshot: RwLock::new(Arc::new(snap)),
+        })
+    }
+
+    pub fn create_role(&self, name: impl Into<String>) -> Result<()> {
+        let name = name.into();
+        let mut payload = Vec::new();
+        write_str(&mut payload, &name);
+        self.append_and_apply(REC_CREATE_ROLE, &payload)
+    }
+
+    pub fn grant_rule(&self, role_name: &str, rule: AclRule) -> Result<()> {
+        let mut payload = Vec::new();
+        write_str(&mut payload, role_name);
+        payload.push(rule.privilege as u8);
+        match &rule.scope {
+            AclScope::Global => payload.push(0),
+            AclScope::PathPrefix(p) => {
+                payload.push(1);
+                write_str(&mut payload, p);
+            }
+            AclScope::Table(t) => {
+                payload.push(2);
+                write_str(&mut payload, t);
+            }
+            AclScope::TenantTag {
+                table,
+                tag_key,
+                tag_val,
+            } => {
+                payload.push(3);
+                write_str(&mut payload, table);
+                write_str(&mut payload, tag_key);
+                write_str(&mut payload, tag_val);
+            }
+        }
+        self.append_and_apply(REC_GRANT_RULE, &payload)
+    }
+
+    pub fn create_user(&self, username: impl Into<String>, password: &str) -> Result<()> {
+        let username = username.into();
+        let salt = format!("rex_salt_{username}");
+        let hash = salted_sha256_hex(&salt, password);
+        let mut payload = Vec::new();
+        write_str(&mut payload, &username);
+        write_str(&mut payload, &salt);
+        write_str(&mut payload, &hash);
+        self.append_and_apply(REC_CREATE_USER, &payload)
+    }
+
+    pub fn grant_role(&self, username: &str, role_name: &str) -> Result<()> {
+        let mut payload = Vec::new();
+        write_str(&mut payload, username);
+        write_str(&mut payload, role_name);
+        self.append_and_apply(REC_GRANT_ROLE, &payload)
+    }
+
+    pub fn set_user_disabled(&self, username: &str, disabled: bool) -> Result<()> {
+        let mut payload = Vec::new();
+        write_str(&mut payload, username);
+        payload.push(if disabled { 1 } else { 0 });
+        self.append_and_apply(REC_SET_USER_DISABLED, &payload)
+    }
+
+    /// Authenticates `username` + `password` against the lock-free `Arc<AuthSnapshot>`.
+    pub fn authenticate(&self, username: &str, password: &str) -> Result<AuthSession> {
+        let snap = Arc::clone(&self.snapshot.read().unwrap());
+        let user = snap
+            .users
+            .get(username)
+            .ok_or_else(|| RexError::InvalidArgument("Invalid username or password".into()))?;
+        if user.disabled {
+            return Err(RexError::InvalidArgument("User account is disabled".into()));
+        }
+        let expected = salted_sha256_hex(&user.salt, password);
+        if !constant_time_eq(expected.as_bytes(), user.password_hash.as_bytes()) {
+            return Err(RexError::InvalidArgument("Invalid username or password".into()));
+        }
+        Ok(AuthSession {
+            username: user.username.clone(),
+            roles: user.roles.clone(),
+        })
+    }
+
+    /// Authorizes `session` to perform `privilege` on `target_path` (Tree path or `tbl::...`).
+    /// `Privilege::Admin` on a matching scope implies all lower privileges.
+    pub fn authorize(
+        &self,
+        session: &AuthSession,
+        privilege: Privilege,
+        target_path: &str,
+    ) -> Result<()> {
+        let snap = Arc::clone(&self.snapshot.read().unwrap());
+        for role_name in &session.roles {
+            if let Some(role) = snap.roles.get(role_name) {
+                for rule in &role.rules {
+                    let priv_ok =
+                        rule.privilege == Privilege::Admin || rule.privilege == privilege;
+                    if priv_ok && rule.scope.matches_target(target_path) {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        Err(RexError::InvalidArgument(format!(
+            "Permission denied: user '{}' lacks {:?} on '{}'",
+            session.username, privilege, target_path
+        )))
+    }
+
+    fn append_and_apply(&self, kind: u8, payload: &[u8]) -> Result<()> {
+        let crc = crc32fast::hash(payload);
+        let mut hdr = [0u8; 9];
+        hdr[0..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
+        hdr[4..8].copy_from_slice(&crc.to_le_bytes());
+        hdr[8] = kind;
+
+        {
+            let mut f = self.wal_file.lock().unwrap();
+            f.write_all(&hdr)?;
+            f.write_all(payload)?;
+            f.sync_all()?;
+        }
+
+        let mut guard = self.snapshot.write().unwrap();
+        let mut next = (**guard).clone();
+        apply_auth_record(&mut next, kind, payload)?;
+        *guard = Arc::new(next);
+        Ok(())
+    }
+}
+
+fn apply_auth_record(snap: &mut AuthSnapshot, kind: u8, payload: &[u8]) -> Result<()> {
+    let mut pos = 0usize;
+    match kind {
+        REC_CREATE_ROLE => {
+            let name = read_str(payload, &mut pos)?;
+            snap.roles
+                .entry(name.clone())
+                .or_insert_with(|| Role { name, rules: Vec::new() });
+        }
+        REC_GRANT_RULE => {
+            let role_name = read_str(payload, &mut pos)?;
+            if pos + 2 > payload.len() {
+                return Err(RexError::InvalidFormat("Auth rule truncated".into()));
+            }
+            let privilege = Privilege::from_u8(payload[pos])
+                .ok_or_else(|| RexError::InvalidFormat("Invalid privilege byte".into()))?;
+            let scope_tag = payload[pos + 1];
+            pos += 2;
+            let scope = match scope_tag {
+                0 => AclScope::Global,
+                1 => AclScope::PathPrefix(read_str(payload, &mut pos)?),
+                2 => AclScope::Table(read_str(payload, &mut pos)?),
+                3 => {
+                    let table = read_str(payload, &mut pos)?;
+                    let tag_key = read_str(payload, &mut pos)?;
+                    let tag_val = read_str(payload, &mut pos)?;
+                    AclScope::TenantTag {
+                        table,
+                        tag_key,
+                        tag_val,
+                    }
+                }
+                _ => return Err(RexError::InvalidFormat("Unknown ACL scope tag".into())),
+            };
+            let role = snap
+                .roles
+                .entry(role_name.clone())
+                .or_insert_with(|| Role {
+                    name: role_name,
+                    rules: Vec::new(),
+                });
+            role.rules.push(AclRule { scope, privilege });
+        }
+        REC_CREATE_USER => {
+            let username = read_str(payload, &mut pos)?;
+            let salt = read_str(payload, &mut pos)?;
+            let password_hash = read_str(payload, &mut pos)?;
+            snap.users.insert(
+                username.clone(),
+                UserRecord {
+                    username,
+                    salt,
+                    password_hash,
+                    roles: Vec::new(),
+                    disabled: false,
+                },
+            );
+        }
+        REC_GRANT_ROLE => {
+            let username = read_str(payload, &mut pos)?;
+            let role_name = read_str(payload, &mut pos)?;
+            if let Some(u) = snap.users.get_mut(&username) {
+                if !u.roles.contains(&role_name) {
+                    u.roles.push(role_name);
+                }
+            }
+        }
+        REC_SET_USER_DISABLED => {
+            let username = read_str(payload, &mut pos)?;
+            if pos >= payload.len() {
+                return Err(RexError::InvalidFormat("Auth disable record truncated".into()));
+            }
+            if let Some(u) = snap.users.get_mut(&username) {
+                u.disabled = payload[pos] != 0;
+            }
+        }
+        _ => return Err(RexError::InvalidFormat(format!("Unknown auth WAL kind {kind}"))),
+    }
+    Ok(())
+}
+
+fn write_str(out: &mut Vec<u8>, s: &str) {
+    let b = s.as_bytes();
+    out.extend_from_slice(&(b.len() as u16).to_le_bytes());
+    out.extend_from_slice(b);
+}
+
+fn read_str(src: &[u8], pos: &mut usize) -> Result<String> {
+    if *pos + 2 > src.len() {
+        return Err(RexError::InvalidFormat("Auth string len truncated".into()));
+    }
+    let len = u16::from_le_bytes(src[*pos..*pos + 2].try_into().unwrap()) as usize;
+    *pos += 2;
+    if *pos + len > src.len() {
+        return Err(RexError::InvalidFormat("Auth string body truncated".into()));
+    }
+    let s = std::str::from_utf8(&src[*pos..*pos + len])
+        .map_err(|e| RexError::InvalidFormat(format!("Invalid UTF-8 in auth WAL: {e}")))?
+        .to_string();
+    *pos += len;
+    Ok(s)
+}
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+/// Pure-Rust salted iterated SHA-256 (FIPS 180-4) password digest with zero external dependencies.
+fn salted_sha256_hex(salt: &str, password: &str) -> String {
+    let mut input = Vec::with_capacity(salt.len() + password.len() + 1);
+    input.extend_from_slice(salt.as_bytes());
+    input.push(b':');
+    input.extend_from_slice(password.as_bytes());
+    let mut digest = sha256(&input);
+    for _ in 0..1000 {
+        digest = sha256(&digest);
+    }
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+fn sha256(data: &[u8]) -> [u8; 32] {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut h: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut msg = data.to_vec();
+    msg.push(0x80);
+    while (msg.len() % 64) != 56 {
+        msg.push(0);
+    }
+    msg.extend_from_slice(&bit_len.to_be_bytes());
+
+    for chunk in msg.chunks_exact(64) {
+        let mut w = [0u32; 64];
+        for i in 0..16 {
+            w[i] = u32::from_be_bytes(chunk[i * 4..i * 4 + 4].try_into().unwrap());
+        }
+        for i in 16..64 {
+            let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
+            let s1 = w[i - 2].rotate_right(17) ^ w[i - 2].rotate_right(19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16]
+                .wrapping_add(s0)
+                .wrapping_add(w[i - 7])
+                .wrapping_add(s1);
+        }
+
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut hh] = h;
+        for i in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let ch = (e & f) ^ ((!e) & g);
+            let temp1 = hh
+                .wrapping_add(s1)
+                .wrapping_add(ch)
+                .wrapping_add(K[i])
+                .wrapping_add(w[i]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let maj = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(maj);
+
+            hh = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+
+        h[0] = h[0].wrapping_add(a);
+        h[1] = h[1].wrapping_add(b);
+        h[2] = h[2].wrapping_add(c);
+        h[3] = h[3].wrapping_add(d);
+        h[4] = h[4].wrapping_add(e);
+        h[5] = h[5].wrapping_add(f);
+        h[6] = h[6].wrapping_add(g);
+        h[7] = h[7].wrapping_add(hh);
+    }
+
+    let mut out = [0u8; 32];
+    for (i, word) in h.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&word.to_be_bytes());
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_m4_auth_rbac_path_and_tenant_tag_acl() {
+        let dir = std::env::temp_dir().join("rexdb_m4_auth_rbac");
+        let _ = fs::remove_dir_all(&dir);
+
+        {
+            let auth = AuthStore::open(&dir).unwrap();
+            auth.create_role("station_op").unwrap();
+            auth.grant_rule(
+                "station_op",
+                AclRule {
+                    scope: AclScope::PathPrefix("root.st01.*".into()),
+                    privilege: Privilege::Read,
+                },
+            )
+            .unwrap();
+            auth.grant_rule(
+                "station_op",
+                AclRule {
+                    scope: AclScope::TenantTag {
+                        table: "pv_plant".into(),
+                        tag_key: "station".into(),
+                        tag_val: "st01".into(),
+                    },
+                    privilege: Privilege::Write,
+                },
+            )
+            .unwrap();
+
+            auth.create_user("alice", "s3cr3t!").unwrap();
+            auth.grant_role("alice", "station_op").unwrap();
+
+            assert!(auth.authenticate("alice", "wrong").is_err());
+            let sess = auth.authenticate("alice", "s3cr3t!").unwrap();
+            assert!(auth.authorize(&sess, Privilege::Read, "root.st01.inv01").is_ok());
+            assert!(auth.authorize(&sess, Privilege::Read, "root.st02.inv01").is_err());
+            assert!(auth.authorize(&sess, Privilege::Write, "root.st01.inv01").is_err());
+            assert!(auth
+                .authorize(&sess, Privilege::Write, "tbl::pv_plant/station=st01/inv=inv01")
+                .is_ok());
+            assert!(auth
+                .authorize(&sess, Privilege::Write, "tbl::pv_plant/station=st02/inv=inv01")
+                .is_err());
+        }
+
+        // Restart recovery of auth.wal + disable user check
+        let recovered = AuthStore::open(&dir).unwrap();
+        let sess = recovered.authenticate("alice", "s3cr3t!").unwrap();
+        assert!(recovered.authorize(&sess, Privilege::Read, "root.st01.inv99").is_ok());
+        recovered.set_user_disabled("alice", true).unwrap();
+        assert!(recovered.authenticate("alice", "s3cr3t!").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

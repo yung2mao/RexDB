@@ -89,6 +89,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "rexdb-server"
+version = "0.1.0"
+dependencies = [
+ "rexdb-common",
+ "rexdb-file",
+ "rexdb-query",
+ "rexdb-schema",
+ "rexdb-storage",
+]
+
+[[package]]
 name = "rexdb-storage"
 version = "0.1.0"
 dependencies = [

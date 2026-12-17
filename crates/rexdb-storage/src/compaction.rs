@@ -44,14 +44,12 @@ pub fn plan_compactions(
         part_files.sort_by_key(|f| f.file_id);
         let has_unseq = part_files.iter().any(|f| !f.is_seq);
         if has_unseq {
-            // Cross-Space: merge all Unseq + Seq files in this partition into one clean sorted Seq file
             tasks.push(CompactionTask {
                 partition_id,
                 is_cross_space: true,
                 input_files: part_files,
             });
         } else if part_files.len() >= inner_min_files {
-            // Inner-Space: merge small Seq files into one larger, higher-compression Seq file
             tasks.push(CompactionTask {
                 partition_id,
                 is_cross_space: false,
@@ -62,11 +60,12 @@ pub fn plan_compactions(
     tasks
 }
 
-/// Executes a compaction task: reads all input `.rxf` files, merges & deduplicates rows
-/// (newer `file_id` wins on duplicate timestamp), physically strips points where
-/// `keep_point(device_id, col_id, ts)` is `false` (tombstones + TTL), and atomically writes
-/// a new sorted Seq `.rxf` file with clean `RollupRegion`.
+/// Executes a compaction task using **streaming per-device merge**:
+/// 1. Pass 1 (Index-only, zero data-page decode): discovers all `(device_id, col_id)` across input files.
+/// 2. Pass 2 (1 device in memory at a time): decodes, merges, filters (tombstones + TTL), and streams
+///    each device directly into `RxfWriter`, immediately dropping device buffers before moving to the next.
 ///
+/// Peak RAM is `O(1 device)` instead of `O(entire partition)`.
 /// Returns `(Option<FileMeta>, rows_dropped)`. Returns `None` if all rows were purged.
 pub fn execute_compaction_task<F>(
     rxf_root: &Path,
@@ -78,51 +77,71 @@ pub fn execute_compaction_task<F>(
 where
     F: FnMut(DeviceId, ColumnId, Timestamp) -> bool,
 {
-    // device_id -> col_id -> (DataType, BTreeMap<ts, point>)
-    let mut merged: BTreeMap<DeviceId, BTreeMap<ColumnId, (DataType, BTreeMap<Timestamp, ColumnDataPoint>)>> =
+    // Pass 1: Open readers (IndexRegion only) to build per-device -> col -> file_indices plan
+    let mut readers: Vec<RxfReader> = Vec::with_capacity(task.input_files.len());
+    let mut dev_plan: BTreeMap<DeviceId, BTreeMap<ColumnId, (DataType, Vec<usize>)>> =
         BTreeMap::new();
-    let mut rows_dropped = 0usize;
 
-    for fmeta in &task.input_files {
+    for (file_idx, fmeta) in task.input_files.iter().enumerate() {
         let full_path = rxf_root.join(&fmeta.rel_path);
-        let mut reader = RxfReader::open(&full_path)?;
-        let dev_cols = reader.device_columns();
-        for (dev_id, col_id, dt) in dev_cols {
-            let (ts_vec, col_data) =
-                reader.read_device_range(dev_id, col_id, i64::MIN, i64::MAX)?;
-            let col_entry = merged
+        let reader = RxfReader::open(&full_path)?;
+        for (dev_id, col_id, dt) in reader.device_columns() {
+            dev_plan
                 .entry(dev_id)
                 .or_default()
                 .entry(col_id)
-                .or_insert_with(|| (dt, BTreeMap::new()));
-
-            for (i, ts) in ts_vec.into_iter().enumerate() {
-                if !keep_point(dev_id, col_id, ts) {
-                    rows_dropped += 1;
-                    continue;
-                }
-                let pt = match &col_data {
-                    ColumnData::Bool(v) => ColumnDataPoint::Bool(v[i]),
-                    ColumnData::Int32(v) => ColumnDataPoint::Int32(v[i]),
-                    ColumnData::Int64(v) => ColumnDataPoint::Int64(v[i]),
-                    ColumnData::Float32(v) => ColumnDataPoint::Float32(v[i]),
-                    ColumnData::Float64(v) => ColumnDataPoint::Float64(v[i]),
-                    ColumnData::String(v) => ColumnDataPoint::String(v[i].clone()),
-                };
-                col_entry.1.insert(ts, pt);
-            }
+                .or_insert_with(|| (dt, Vec::new()))
+                .1
+                .push(file_idx);
         }
-        // Reader dropped here before any file deletion (required on Windows)
+        readers.push(reader);
     }
 
-    // Build sorted DeviceBatches
-    let mut batches = Vec::new();
+    let rel_path = format!("p_{}/seq_{:06}.rxf", task.partition_id, new_file_id);
+    let full_path = rxf_root.join(&rel_path);
+
+    let mut writer: Option<RxfWriter> = None;
     let mut min_time = i64::MAX;
     let mut max_time = i64::MIN;
+    let mut rows_dropped = 0usize;
 
-    for (device_id, col_map) in merged {
+    // Pass 2: Stream ONE device at a time into RxfWriter so memory never grows with device count
+    for (device_id, col_sources) in dev_plan {
+        let mut col_merged: BTreeMap<ColumnId, (DataType, BTreeMap<Timestamp, ColumnDataPoint>)> =
+            BTreeMap::new();
+
+        for (col_id, (dt, file_indices)) in col_sources {
+            let mut pts: BTreeMap<Timestamp, ColumnDataPoint> = BTreeMap::new();
+            for file_idx in file_indices {
+                let (ts_vec, col_data) =
+                    readers[file_idx].read_device_range(device_id, col_id, i64::MIN, i64::MAX)?;
+                for (i, ts) in ts_vec.into_iter().enumerate() {
+                    if !keep_point(device_id, col_id, ts) {
+                        rows_dropped += 1;
+                        continue;
+                    }
+                    let pt = match &col_data {
+                        ColumnData::Bool(v) => ColumnDataPoint::Bool(v[i]),
+                        ColumnData::Int32(v) => ColumnDataPoint::Int32(v[i]),
+                        ColumnData::Int64(v) => ColumnDataPoint::Int64(v[i]),
+                        ColumnData::Float32(v) => ColumnDataPoint::Float32(v[i]),
+                        ColumnData::Float64(v) => ColumnDataPoint::Float64(v[i]),
+                        ColumnData::String(v) => ColumnDataPoint::String(v[i].clone()),
+                    };
+                    pts.insert(ts, pt);
+                }
+            }
+            if !pts.is_empty() {
+                col_merged.insert(col_id, (dt, pts));
+            }
+        }
+
+        if col_merged.is_empty() {
+            continue;
+        }
+
         let mut ts_set: BTreeSet<Timestamp> = BTreeSet::new();
-        for (_, pts) in col_map.values() {
+        for (_, pts) in col_merged.values() {
             for &t in pts.keys() {
                 ts_set.insert(t);
             }
@@ -130,42 +149,41 @@ where
         if ts_set.is_empty() {
             continue;
         }
+
         let timestamps: Vec<Timestamp> = ts_set.into_iter().collect();
         min_time = min_time.min(timestamps[0]);
         max_time = max_time.max(*timestamps.last().unwrap());
 
-        let mut columns = Vec::with_capacity(col_map.len());
-        for (col_id, (dt, pts)) in col_map {
+        let mut columns = Vec::with_capacity(col_merged.len());
+        for (col_id, (dt, pts)) in col_merged {
             let col_data = build_column_for_timestamps(dt, &timestamps, &pts);
             columns.push((col_id, col_data));
         }
 
-        batches.push(DeviceBatch {
+        let batch = DeviceBatch {
             device_id,
             timestamps,
             columns,
-        });
+        };
+
+        if writer.is_none() {
+            if let Some(parent) = full_path.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            writer = Some(RxfWriter::create_atomic(&full_path, rxf_options.clone())?);
+        }
+        writer.as_mut().unwrap().write_device_batch(&batch)?;
+        // `batch` and all per-device buffers are dropped right here before next device!
     }
 
-    if batches.is_empty() {
+    // Explicitly close all input readers before caller deletes old files (required on Windows)
+    drop(readers);
+
+    let Some(w) = writer else {
         return Ok((None, rows_dropped));
-    }
+    };
 
-    let rel_path = format!(
-        "p_{}/seq_{:06}.rxf",
-        task.partition_id, new_file_id
-    );
-    let full_path = rxf_root.join(&rel_path);
-    if let Some(parent) = full_path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-
-    let mut writer = RxfWriter::create_atomic(&full_path, rxf_options)?;
-    for batch in &batches {
-        writer.write_device_batch(batch)?;
-    }
-    let stats = writer.finish()?;
-
+    let stats = w.finish()?;
     let meta = FileMeta {
         file_id: new_file_id,
         partition_id: task.partition_id,

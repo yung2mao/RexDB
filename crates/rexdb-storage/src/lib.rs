@@ -8,7 +8,7 @@ pub mod ttl;
 pub mod wal;
 
 pub use compaction::{CompactionStats, CompactionTask};
-pub use engine::{EngineConfig, RexEngine};
+pub use engine::{EngineConfig, RexEngine, VerifyReport};
 pub use guard::{
     query_os_disk_space, ClockSkewConfig, DiskGuard, DiskGuardConfig, DiskMode, DiskSpaceInfo,
 };
