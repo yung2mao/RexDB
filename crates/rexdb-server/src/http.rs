@@ -96,6 +96,22 @@ pub fn write_http_json(
     Ok(())
 }
 
+pub fn write_http_html(
+    stream: &mut TcpStream,
+    status_code: u16,
+    reason: &str,
+    html_body: &str,
+) -> Result<()> {
+    let resp = format!(
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        html_body.len(),
+        html_body
+    );
+    stream.write_all(resp.as_bytes())?;
+    stream.flush()?;
+    Ok(())
+}
+
 pub fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {

@@ -364,4 +364,72 @@ mod tests {
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_m4_console_toggle_and_observability_apis() {
+        let dir = std::env::temp_dir().join("rexdb_m4_console_toggle");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+
+        // 1. Default config must have console_enabled == false and return 404 on GET /
+        let default_cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            ..Default::default()
+        };
+        assert!(!default_cfg.console_enabled);
+        let h_off = RexServer::new(Arc::clone(&engine), Arc::clone(&auth), default_cfg)
+            .spawn()
+            .unwrap();
+        let (code, body) = send_http(h_off.addr(), "GET", "/", None, "");
+        assert_eq!(code, 404, "default console should be disabled: {body}");
+        assert!(body.contains("disabled"));
+        h_off.shutdown();
+
+        // 2. Explicitly enabling console serves HTML at GET / and exposes observability APIs
+        let h_on = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                console_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = h_on.addr();
+
+        let (code, html) = send_http(addr, "GET", "/", None, "");
+        assert_eq!(code, 200);
+        assert!(html.contains("RexDB Console"));
+
+        // Write a point and flush so schema & files APIs return live entries
+        let ts = 1_765_814_405_000i64;
+        let ilp = format!("root.st01.inv01 power_kw=42.5,total_kwh=100.0 {ts}\n");
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &ilp).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", None, "");
+        assert_eq!(code, 200, "metrics={metrics}");
+        assert!(metrics.contains("\"write_buffer\""));
+        assert!(metrics.contains("\"active_files\":1"));
+
+        let (code, schema) = send_http(addr, "GET", "/api/v1/schema", None, "");
+        assert_eq!(code, 200, "schema={schema}");
+        assert!(schema.contains("root.st01.inv01"));
+
+        let (code, files) = send_http(addr, "GET", "/api/v1/files", None, "");
+        assert_eq!(code, 200, "files={files}");
+        assert!(files.contains(".rxf"));
+
+        let (code, verify) = send_http(addr, "POST", "/api/v1/admin/verify", None, "");
+        assert_eq!(code, 200, "verify={verify}");
+        assert!(verify.contains("\"status\":\"ok\""));
+        assert!(verify.contains("\"ok_files\":1"));
+
+        h_on.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

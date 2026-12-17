@@ -881,3 +881,54 @@ Windows 对应的峰值 Working Set：64 MB 档 26.7 MiB，16 MB 档 11.7 MiB，
 
 - Linux 16 MB 档有一次 Compaction 耗时 1208 ms（其他次约 570~630 ms），用户态 CPU 时间不变，来自共享测试机的 I/O 等待。
 - 本轮没有改动任何项目代码。
+
+---
+
+## 19. M4.1 Web 控制台功能测试（2026-12-17 13:41 代码，Windows + Linux）
+
+执行命令（两个平台相同）：
+
+```bash
+cargo check --workspace --all-targets
+cargo test --workspace -- --nocapture
+```
+
+### 19.1 结论
+
+**通过：两个平台 0 errors、0 warnings，测试 36/36。**
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，0 warnings | 同左（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 0，**36 通过 / 0 失败** | 退出码 0，**36 通过 / 0 失败** |
+
+| crate | 通过 |
+|---|---|
+| `rexdb-common` | 2 |
+| `rexdb-encoding` | 8 |
+| `rexdb-file` | 2 |
+| `rexdb-query` | 4 |
+| `rexdb-schema` | 3 |
+| `rexdb-server` | 5（+1） |
+| `rexdb-storage` | 12 |
+
+### 19.2 本轮新增功能
+
+| 项目 | 说明 |
+|---|---|
+| Web 控制台 | `rexdb-server/src/console.html`（558 行），通过 `include_str!` 编译进二进制；`GET /`、`/index.html`、`/console` 返回页面 |
+| 控制台开关 | 默认关闭，`--console` / `REXDB_CONSOLE` 打开，`--no-console` 关闭；关闭时返回 404 |
+| 观测 API | `GET /api/v1/metrics`（内存池、活动文件数）、`GET /api/v1/schema`、`GET /api/v1/files` |
+| 管理 API | `POST /api/v1/admin/flush`、`/api/v1/admin/compact`、`/api/v1/admin/verify` |
+| 新测试 | `test_m4_console_toggle_and_observability_apis`：验证默认关闭返回 404、开启后返回页面、7 个 API 在开启时可用且返回内容正确 |
+
+### 19.3 鉴权检查（读代码所得）
+
+- 开启 `auth` 时，所有 `/api/v1/*` 请求先经过 Basic 认证；3 个 `admin/*` 接口额外要求 `Privilege::Admin`（`server.rs` 路由分发处）。
+- 控制台页面本身（`GET /`）**不经过认证**，只要开了 `--console` 任何人都能拿到这个 HTML。页面是纯静态的，数据都要靠带凭据的 API 调用，所以不构成数据泄露，但暴露了控制台的存在和全部接口路径。
+- `GET /health` 不经过认证，返回内存占用、堆峰值、活动文件数、磁盘模式、控制台开关状态。属于常规做法，信息敏感度低。
+- 新测试只在**关闭 auth** 的配置下跑了这 7 个接口（`send_http(..., None, ...)`）。auth 开启时这些接口的行为没有在该测试里覆盖；`admin/*` 的权限检查是否被 `test_m4_server_rbac_acl_enforcement` 覆盖，本轮没有核对。
+
+### 19.4 说明
+
+本轮没有改动任何项目代码。M4 范围内仍未实现的项目与 16.6 节相同（Arrow Flight SQL / gRPC、TLS/mTLS、S3/OSS、`.tsfile` / `.parquet`）。

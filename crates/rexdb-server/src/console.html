@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>RexDB Console</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--border:#30363d;--text:#e6edf3;--muted:#8b949e;--accent:#38bdf8;--ok:#22c55e;--warn:#f59e0b;--danger:#ef4444;--fill:#a855f7;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);font-size:14px}
+header{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;background:var(--panel);border-bottom:1px solid var(--border);gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:16px}
+.pill{padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;border:1px solid var(--border)}
+.pill.ok{background:rgba(34,197,94,.15);color:var(--ok);border-color:rgba(34,197,94,.4)}
+.pill.warn{background:rgba(245,158,11,.15);color:var(--warn);border-color:rgba(245,158,11,.4)}
+.pill.danger{background:rgba(239,68,68,.15);color:var(--danger);border-color:rgba(239,68,68,.4)}
+nav{display:flex;gap:6px}
+nav button{background:transparent;color:var(--muted);border:1px solid transparent;padding:6px 14px;border-radius:6px;cursor:pointer;font-weight:600}
+nav button.active{background:#21262d;color:var(--text);border-color:var(--border)}
+.controls{display:flex;align-items:center;gap:8px;font-size:12px}
+select,input,textarea{background:#0d1117;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 10px;font-family:inherit;font-size:13px}
+button.btn{background:#21262d;color:var(--text);border:1px solid var(--border);border-radius:6px;padding:6px 12px;cursor:pointer;font-size:13px;font-weight:500}
+button.btn:hover{border-color:var(--accent)}
+button.btn.primary{background:var(--accent);color:#04131c;border-color:var(--accent);font-weight:600}
+main{max-width:1360px;margin:0 auto;padding:18px 20px 40px}
+.view{display:none}.view.active{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-bottom:16px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:14px 16px}
+.card h3{margin:0 0 8px;font-size:12px;text-transform:uppercase;letter-spacing:.04em;color:var(--muted)}
+.kpi{font-size:22px;font-weight:700;font-family:var(--mono)}
+.sub{font-size:12px;color:var(--muted);margin-top:4px;font-family:var(--mono)}
+.bar-wrap{margin:10px 0}
+.bar-head{display:flex;justify-content:space-between;font-size:12px;margin-bottom:4px;font-family:var(--mono)}
+.bar{height:8px;background:#0d1117;border-radius:999px;overflow:hidden;border:1px solid var(--border)}
+.bar>div{height:100%;background:var(--accent);transition:width .25s}
+.two-col{display:grid;grid-template-columns:1.25fr 1fr;gap:14px;margin-bottom:16px}
+@media(max-width:960px){.two-col{grid-template-columns:1fr}}
+svg.chart{width:100%;height:230px;display:block;background:#0b0f14;border:1px solid var(--border);border-radius:8px}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{text-align:left;padding:8px 10px;border-bottom:1px solid var(--border);font-family:var(--mono)}
+th{color:var(--muted);font-weight:600;font-size:12px;background:#11161d}
+tr:hover td{background:rgba(56,189,248,.05)}
+.toolbar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:12px}
+pre.out{background:#0b0f14;border:1px solid var(--border);border-radius:8px;padding:10px 12px;overflow:auto;max-height:180px;font-family:var(--mono);font-size:12px;margin:10px 0 0}
+.tabs-sm{display:inline-flex;border:1px solid var(--border);border-radius:6px;overflow:hidden}
+.tabs-sm button{background:transparent;border:0;color:var(--muted);padding:5px 12px;cursor:pointer;font-size:12px}
+.tabs-sm button.active{background:#21262d;color:var(--text);font-weight:600}
+.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.65);display:none;align-items:center;justify-content:center;z-index:50}
+.modal-bg.open{display:flex}
+.modal{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:20px;width:340px;display:flex;flex-direction:column;gap:10px}
+.legend{display:flex;gap:14px;font-size:12px;color:var(--muted);margin-top:6px;flex-wrap:wrap}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;vertical-align:middle}
+.tip{font-size:12px;color:var(--muted);font-family:var(--mono);min-height:18px;margin-top:6px}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <span>RexDB Console</span>
+    <span id="statusPill" class="pill ok">Connecting...</span>
+  </div>
+  <nav>
+    <button class="active" data-tab="monitor">性能监测</button>
+    <button data-tab="datasets">数据集与文件</button>
+    <button data-tab="workbench">能源曲线与 SQL</button>
+  </nav>
+  <div class="controls">
+    <label>刷新:
+      <select id="pollSelect">
+        <option value="2000">2s</option>
+        <option value="5000" selected>5s</option>
+        <option value="15000">15s</option>
+        <option value="0">暂停</option>
+      </select>
+    </label>
+    <button class="btn" id="refreshBtn">立即刷新</button>
+    <button class="btn" id="authBtn">认证</button>
+  </div>
+</header>
+
+<main>
+  <!-- Monitor View -->
+  <section id="view-monitor" class="view active">
+    <div class="grid">
+      <div class="card">
+        <h3>有效内存 / 预算</h3>
+        <div class="kpi" id="kpiMem">-</div>
+        <div class="sub" id="kpiWatermark">水位: -</div>
+      </div>
+      <div class="card">
+        <h3>全局堆（TrackingAllocator）</h3>
+        <div class="kpi" id="kpiHeap">-</div>
+        <div class="sub" id="kpiHeapPeak">峰值: -</div>
+      </div>
+      <div class="card">
+        <h3>WAL Group Commit</h3>
+        <div class="kpi" id="kpiWal">-</div>
+        <div class="sub" id="kpiWalDetail">-</div>
+      </div>
+      <div class="card">
+        <h3>磁盘守卫（DiskGuard）</h3>
+        <div class="kpi" id="kpiDisk">-</div>
+        <div class="sub" id="kpiDiskFree">-</div>
+      </div>
+      <div class="card">
+        <h3>存储与元数据</h3>
+        <div class="kpi" id="kpiFiles">-</div>
+        <div class="sub" id="kpiEntities">-</div>
+      </div>
+    </div>
+
+    <div class="two-col">
+      <div class="card">
+        <h3>内存实时趋势（最近 60 次采样）</h3>
+        <svg id="memChart" class="chart" viewBox="0 0 640 220"></svg>
+        <div class="legend">
+          <span><i class="dot" style="background:var(--accent)"></i>内存池记账 (MB)</span>
+          <span><i class="dot" style="background:var(--ok)"></i>真实堆占用 (MB)</span>
+          <span><i class="dot" style="background:var(--warn)"></i>75% / 90% 水位线</span>
+          <span><i class="dot" style="background:var(--danger)"></i>95% 熔断线</span>
+        </div>
+      </div>
+      <div class="card">
+        <h3>GlobalMemoryPool 四子池分布</h3>
+        <div id="poolBars"></div>
+        <div class="toolbar" style="margin-top:14px">
+          <button class="btn" id="btnFlush">手动 Flush</button>
+          <button class="btn" id="btnCompact">触发 Compaction</button>
+          <button class="btn" id="btnVerify">校验 .rxf CRC32</button>
+        </div>
+        <pre id="adminOut" class="out">等待运维操作...</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- Datasets View -->
+  <section id="view-datasets" class="view">
+    <div class="card" style="margin-bottom:16px">
+      <div class="toolbar">
+        <div class="tabs-sm">
+          <button class="active" data-ds="all">全部设备</button>
+          <button data-ds="tree">树模型 (Tree)</button>
+          <button data-ds="table">表模型 (Table)</button>
+        </div>
+        <input id="devFilter" placeholder="按设备路径或 TAG 过滤，如 station=st01" style="flex:1;min-width:220px">
+        <span class="sub" id="schemaSummary">-</span>
+      </div>
+      <div style="overflow:auto;max-height:360px">
+        <table>
+          <thead><tr><th>Device ID</th><th>路径 / TAG</th><th>模型 / 模板</th><th>测点列</th><th>操作</th></tr></thead>
+          <tbody id="devTableBody"></tbody>
+        </table>
+      </div>
+      <pre id="lastPreview" class="out" style="display:none"></pre>
+    </div>
+
+    <div class="card">
+      <h3>活跃 .rxf 分区文件清单（MANIFEST）</h3>
+      <div style="overflow:auto;max-height:300px">
+        <table>
+          <thead><tr><th>File ID</th><th>分区</th><th>轨道</th><th>时间跨度 (ms)</th><th>大小</th><th>相对路径</th></tr></thead>
+          <tbody id="fileTableBody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- Workbench View -->
+  <section id="view-workbench" class="view">
+    <div class="card" style="margin-bottom:16px">
+      <div class="toolbar">
+        <span class="sub">快捷模板:</span>
+        <button class="btn" data-tpl="last">LAST 最新值</button>
+        <button class="btn" data-tpl="curve">15m 96点曲线 + FILL</button>
+        <button class="btn" data-tpl="delta">COUNTER_DELTA</button>
+        <button class="btn" data-tpl="integral">INTEGRAL 电量积分</button>
+        <button class="btn" id="toggleIlpBtn" style="margin-left:auto">ILP 写入测试</button>
+      </div>
+      <textarea id="sqlInput" rows="3" style="width:100%;font-family:var(--mono)" placeholder="输入 SQL，例如：SELECT LAST(power_kw) FROM root.st01.inv01"></textarea>
+      <div class="toolbar" style="margin-top:10px;margin-bottom:0">
+        <button class="btn primary" id="runSqlBtn">执行查询</button>
+        <button class="btn" id="exportCsvBtn">导出 CSV</button>
+        <span class="sub" id="queryMeta">-</span>
+      </div>
+
+      <div id="ilpDrawer" style="display:none;margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+        <div class="sub" style="margin-bottom:6px">InfluxDB Line Protocol 批量写入（毫秒时间戳）：</div>
+        <textarea id="ilpInput" rows="3" style="width:100%;font-family:var(--mono)"></textarea>
+        <div class="toolbar" style="margin-top:8px;margin-bottom:0">
+          <button class="btn primary" id="sendIlpBtn">发送写入</button>
+          <button class="btn" id="fillSampleIlpBtn">填充光伏示例数据</button>
+          <span class="sub" id="ilpStatus"></span>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="toolbar" style="justify-content:space-between">
+        <h3 style="margin:0">查询结果与能源曲线</h3>
+        <div class="legend" style="margin:0">
+          <span><i class="dot" style="background:var(--accent)"></i>真实采样</span>
+          <span><i class="dot" style="background:var(--fill)"></i>FILL 补齐点</span>
+          <span><i class="dot" style="background:var(--danger)"></i>表计翻零 (reset)</span>
+        </div>
+      </div>
+      <svg id="queryChart" class="chart" viewBox="0 0 920 240" style="display:none"></svg>
+      <div id="chartTip" class="tip"></div>
+      <div style="overflow:auto;max-height:320px;margin-top:8px">
+        <table id="resTable"><thead></thead><tbody></tbody></table>
+      </div>
+      <pre id="rawJson" class="out" style="display:none"></pre>
+    </div>
+  </section>
+</main>
+
+<div id="authModal" class="modal-bg">
+  <div class="modal">
+    <h3 style="margin:0">HTTP Basic 认证</h3>
+    <input id="authUser" placeholder="用户名">
+    <input id="authPass" type="password" placeholder="密码">
+    <div style="display:flex;gap:8px;justify-content:flex-end">
+      <button class="btn" id="authClearBtn">清除</button>
+      <button class="btn" id="authCancelBtn">取消</button>
+      <button class="btn primary" id="authSaveBtn">保存</button>
+    </div>
+  </div>
+</div>
+
+<script>
+const $ = s => document.querySelector(s);
+const $$ = s => Array.from(document.querySelectorAll(s));
+const state = {
+  auth: sessionStorage.getItem('rexdb_auth') || '',
+  pollMs: 5000,
+  timer: null,
+  history: [],
+  schema: { templates: [], tables: [], devices: [] },
+  files: [],
+  dsMode: 'all',
+  lastResult: null,
+};
+
+function fmtBytes(b) {
+  if (b == null) return '-';
+  if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
+  if (b >= 1048576) return (b / 1048576).toFixed(2) + ' MB';
+  if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
+  return b + ' B';
+}
+function fmtTs(ms) {
+  if (!ms) return '-';
+  try { return new Date(ms).toISOString().replace('T', ' ').slice(0, 19); } catch { return String(ms); }
+}
+
+async function api(path, opts = {}) {
+  const headers = Object.assign({}, opts.headers || {});
+  if (state.auth) headers['Authorization'] = 'Basic ' + state.auth;
+  const res = await fetch(path, Object.assign({}, opts, { headers }));
+  if (res.status === 401) {
+    $('#authModal').classList.add('open');
+    throw new Error('需要认证 (401)');
+  }
+  const text = await res.text();
+  let data;
+  try { data = JSON.parse(text); } catch { data = { raw: text }; }
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+function renderMemChart(maxBytes) {
+  const svg = $('#memChart');
+  const W = 640, H = 220, padL = 48, padR = 14, padT = 14, padB = 24;
+  const maxMb = Math.max(maxBytes / 1048576, ...state.history.map(h => Math.max(h.poolMb, h.heapMb)), 1);
+  const yOf = mb => padT + (H - padT - padB) * (1 - Math.min(mb / maxMb, 1));
+  const xOf = (i, n) => padL + (W - padL - padR) * (n <= 1 ? 1 : i / (n - 1));
+  let out = '';
+  const budgetMb = maxBytes / 1048576;
+  [[0.75, '#f59e0b', '75%'], [0.90, '#f59e0b', '90%'], [0.95, '#ef4444', '95%']].forEach(([r, col, lbl]) => {
+    const y = yOf(budgetMb * r);
+    out += `<line x1="${padL}" y1="${y}" x2="${W-padR}" y2="${y}" stroke="${col}" stroke-dasharray="4 4" stroke-opacity=".55"/>`;
+    out += `<text x="4" y="${y+4}" fill="${col}" font-size="10" font-family="monospace">${lbl}</text>`;
+  });
+  out += `<text x="4" y="${padT+8}" fill="#8b949e" font-size="10" font-family="monospace">${maxMb.toFixed(1)}M</text>`;
+  out += `<text x="4" y="${H-padB}" fill="#8b949e" font-size="10" font-family="monospace">0M</text>`;
+  const n = state.history.length;
+  if (n > 0) {
+    const pPts = state.history.map((h, i) => `${xOf(i, n).toFixed(1)},${yOf(h.poolMb).toFixed(1)}`).join(' ');
+    const hPts = state.history.map((h, i) => `${xOf(i, n).toFixed(1)},${yOf(h.heapMb).toFixed(1)}`).join(' ');
+    out += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${pPts}"/>`;
+    out += `<polyline fill="none" stroke="#22c55e" stroke-width="2" points="${hPts}"/>`;
+  }
+  svg.innerHTML = out;
+}
+
+async function refreshMonitor() {
+  try {
+    const m = await api('/api/v1/metrics');
+    const pill = $('#statusPill');
+    pill.textContent = 'ONLINE · ' + m.watermark_level;
+    pill.className = 'pill ' + (m.watermark_level === 'Normal' ? 'ok' : m.watermark_level === 'Warning75' ? 'warn' : 'danger');
+
+    $('#kpiMem').textContent = fmtBytes(m.effective_used_bytes) + ' / ' + fmtBytes(m.max_memory_bytes);
+    const pct = m.max_memory_bytes ? ((m.effective_used_bytes / m.max_memory_bytes) * 100).toFixed(1) : '0.0';
+    $('#kpiWatermark').textContent = `水位: ${m.watermark_level} (${pct}%)`;
+
+    $('#kpiHeap').textContent = fmtBytes(m.heap_allocated_bytes);
+    $('#kpiHeapPeak').textContent = `峰值: ${fmtBytes(m.heap_peak_bytes)} (${m.global_allocator_active ? 'GlobalAlloc ON' : 'OFF'})`;
+
+    const ratio = m.wal.total_fsyncs > 0 ? (m.wal.total_batches / m.wal.total_fsyncs).toFixed(2) + 'x' : '0.00x';
+    $('#kpiWal').textContent = `${m.wal.total_batches} batches`;
+    $('#kpiWalDetail').textContent = `fsyncs: ${m.wal.total_fsyncs} (${ratio}) · ${m.wal.sync_mode}`;
+
+    $('#kpiDisk').textContent = m.disk.mode;
+    $('#kpiDiskFree').textContent = m.disk.total_bytes
+      ? `可用 ${fmtBytes(m.disk.available_bytes)} / ${fmtBytes(m.disk.total_bytes)}`
+      : 'OS 空间探测不可用';
+
+    $('#kpiFiles').textContent = m.active_files + ' .rxf';
+    $('#kpiEntities').textContent = `设备 ${m.device_count} · 表 ${m.table_count} · 模板 ${m.template_count}`;
+
+    const pools = [
+      ['WriteBufferPool', m.pools.write_buffer],
+      ['MetaAndIndexCache', m.pools.meta_index],
+      ['QueryExecutionPool', m.pools.query_exec],
+      ['CompactionPool', m.pools.compaction],
+    ];
+    $('#poolBars').innerHTML = pools.map(([name, p]) => {
+      const w = p.limit > 0 ? Math.min(100, (p.used / p.limit) * 100) : 0;
+      const col = w >= 90 ? 'var(--danger)' : w >= 75 ? 'var(--warn)' : 'var(--accent)';
+      return `<div class="bar-wrap"><div class="bar-head"><span>${name}</span><span>${fmtBytes(p.used)} / ${fmtBytes(p.limit)} (${w.toFixed(1)}%)</span></div><div class="bar"><div style="width:${w}%;background:${col}"></div></div></div>`;
+    }).join('');
+
+    state.history.push({ poolMb: m.total_used_bytes / 1048576, heapMb: m.heap_allocated_bytes / 1048576 });
+    if (state.history.length > 60) state.history.shift();
+    renderMemChart(m.max_memory_bytes);
+  } catch (e) {
+    $('#statusPill').textContent = 'ERR: ' + e.message;
+    $('#statusPill').className = 'pill danger';
+  }
+}
+
+async function refreshDatasets() {
+  try {
+    const [sc, fl] = await Promise.all([api('/api/v1/schema'), api('/api/v1/files')]);
+    state.schema = sc;
+    state.files = fl.files || [];
+    $('#schemaSummary').textContent = `模板 ${sc.templates.length} · 表 ${sc.tables.length} · 设备 ${sc.devices.length}`;
+    renderDevices();
+    $('#fileTableBody').innerHTML = state.files.length ? state.files.map(f => `
+      <tr>
+        <td>${f.file_id}</td>
+        <td>${f.partition_id}</td>
+        <td><span class="pill ${f.is_seq ? 'ok' : 'warn'}">${f.is_seq ? 'Seq' : 'Unseq'}</span></td>
+        <td>${fmtTs(f.min_time)} ~ ${fmtTs(f.max_time)}</td>
+        <td>${fmtBytes(f.file_size)}</td>
+        <td>${f.rel_path}</td>
+      </tr>`).join('') : '<tr><td colspan="6" style="color:var(--muted)">暂无已落盘 .rxf 文件</td></tr>';
+  } catch (e) {
+    $('#schemaSummary').textContent = '加载失败: ' + e.message;
+  }
+}
+
+function renderDevices() {
+  const tplMap = new Map(state.schema.templates.map(t => [t.id, t]));
+  const kw = ($('#devFilter').value || '').trim().toLowerCase();
+  const rows = state.schema.devices.filter(d => {
+    const isTbl = d.path.startsWith('tbl::');
+    if (state.dsMode === 'tree' && isTbl) return false;
+    if (state.dsMode === 'table' && !isTbl) return false;
+    return !kw || d.path.toLowerCase().includes(kw);
+  });
+  $('#devTableBody').innerHTML = rows.length ? rows.map(d => {
+    const tpl = tplMap.get(d.template_id);
+    const cols = tpl ? tpl.columns.map(c => `${c.name}:${c.data_type}`).join(', ') : '-';
+    const firstCol = tpl && tpl.columns.length ? tpl.columns[0].name : 'power_kw';
+    return `<tr>
+      <td>${d.device_id}</td>
+      <td>${d.path}</td>
+      <td>${d.path.startsWith('tbl::') ? 'Table' : 'Tree'} · ${tpl ? tpl.name : d.template_id}</td>
+      <td>${cols}</td>
+      <td>
+        <button class="btn" onclick="inspectLast('${d.path}','${firstCol}')">LAST</button>
+        <button class="btn" onclick="jumpCurve('${d.path}','${firstCol}')">15m 曲线</button>
+      </td>
+    </tr>`;
+  }).join('') : '<tr><td colspan="5" style="color:var(--muted)">无匹配设备</td></tr>';
+}
+
+window.inspectLast = async (dev, col) => {
+  const pre = $('#lastPreview');
+  pre.style.display = 'block';
+  pre.textContent = '查询中...';
+  try {
+    const res = await api('/api/v1/query', { method: 'POST', body: `SELECT LAST(${col}) FROM ${dev}` });
+    pre.textContent = `LAST(${col}) FROM ${dev} => ` + JSON.stringify(res, null, 2);
+  } catch (e) { pre.textContent = '错误: ' + e.message; }
+};
+
+window.jumpCurve = (dev, col) => {
+  const now = Date.now();
+  const start = now - 24 * 3600 * 1000;
+  $('#sqlInput').value = `SELECT AVG(${col}) FROM ${dev} WHERE time >= 0 AND time <= ${now + 86400000} GROUP BY TIME(15m) FILL(LINEAR)`;
+  switchTab('workbench');
+  runSql();
+};
+
+function renderQueryChart(pts, mode) {
+  const svg = $('#queryChart');
+  if (!pts || !pts.length) { svg.style.display = 'none'; return; }
+  svg.style.display = 'block';
+  const W = 920, H = 240, padL = 56, padR = 16, padT = 16, padB = 28;
+  const vals = pts.map(p => mode === 'curve' ? p.avg : p.delta);
+  let minV = Math.min(...vals), maxV = Math.max(...vals);
+  if (minV === maxV) { minV -= 1; maxV += 1; }
+  const yOf = v => padT + (H - padT - padB) * (1 - (v - minV) / (maxV - minV));
+  const xOf = i => padL + (W - padL - padR) * (pts.length <= 1 ? 0.5 : i / (pts.length - 1));
+  let out = `<text x="6" y="${padT+8}" fill="#8b949e" font-size="11" font-family="monospace">${maxV.toFixed(2)}</text>`;
+  out += `<text x="6" y="${H-padB}" fill="#8b949e" font-size="11" font-family="monospace">${minV.toFixed(2)}</text>`;
+  const poly = pts.map((p, i) => `${xOf(i).toFixed(1)},${yOf(vals[i]).toFixed(1)}`).join(' ');
+  out += `<polyline fill="none" stroke="#38bdf8" stroke-width="2" points="${poly}"/>`;
+  pts.forEach((p, i) => {
+    const cx = xOf(i).toFixed(1), cy = yOf(vals[i]).toFixed(1);
+    const col = mode === 'delta' && p.reset_detected ? '#ef4444' : (p.is_filled ? '#a855f7' : '#38bdf8');
+    const tip = mode === 'curve'
+      ? `${fmtTs(p.bucket_ts)} | avg=${p.avg.toFixed(3)} min=${p.min.toFixed(3)} max=${p.max.toFixed(3)} count=${p.count}${p.is_filled ? ' [FILL]' : ''}`
+      : `${fmtTs(p.bucket_ts)} | delta=${p.delta.toFixed(3)}${p.reset_detected ? ' [RESET]' : ''}`;
+    out += `<circle cx="${cx}" cy="${cy}" r="3.6" fill="${col}" onmouseenter="document.getElementById('chartTip').textContent='${tip}'"/>`;
+  });
+  svg.innerHTML = out;
+}
+
+async function runSql() {
+  const sql = $('#sqlInput').value.trim();
+  if (!sql) return;
+  const t0 = performance.now();
+  $('#queryMeta').textContent = '执行中...';
+  $('#chartTip').textContent = '';
+  try {
+    const res = await api('/api/v1/query', { method: 'POST', body: sql });
+    const ms = (performance.now() - t0).toFixed(2);
+    state.lastResult = res;
+    $('#queryMeta').textContent = `类型: ${res.type} · 耗时 ${ms} ms`;
+    const thead = $('#resTable thead'), tbody = $('#resTable tbody'), raw = $('#rawJson');
+    raw.style.display = 'none';
+    if (res.type === 'curve') {
+      renderQueryChart(res.points, 'curve');
+      thead.innerHTML = '<tr><th>bucket_ts</th><th>时间</th><th>count</th><th>min</th><th>max</th><th>avg</th><th>is_filled</th></tr>';
+      tbody.innerHTML = res.points.map(p => `<tr><td>${p.bucket_ts}</td><td>${fmtTs(p.bucket_ts)}</td><td>${p.count}</td><td>${p.min}</td><td>${p.max}</td><td>${p.avg}</td><td>${p.is_filled}</td></tr>`).join('');
+    } else if (res.type === 'counter_deltas') {
+      renderQueryChart(res.points, 'delta');
+      thead.innerHTML = '<tr><th>bucket_ts</th><th>时间</th><th>delta</th><th>reset_detected</th></tr>';
+      tbody.innerHTML = res.points.map(p => `<tr><td>${p.bucket_ts}</td><td>${fmtTs(p.bucket_ts)}</td><td>${p.delta}</td><td>${p.reset_detected}</td></tr>`).join('');
+    } else {
+      $('#queryChart').style.display = 'none';
+      thead.innerHTML = ''; tbody.innerHTML = '';
+      raw.style.display = 'block';
+      raw.textContent = JSON.stringify(res, null, 2);
+    }
+  } catch (e) {
+    $('#queryMeta').textContent = '错误: ' + e.message;
+    $('#queryChart').style.display = 'none';
+  }
+}
+
+function switchTab(name) {
+  $$('nav button').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  $$('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + name));
+  if (name === 'datasets') refreshDatasets();
+  if (name === 'monitor') refreshMonitor();
+}
+
+function resetPoll() {
+  if (state.timer) clearInterval(state.timer);
+  state.timer = null;
+  if (state.pollMs > 0) state.timer = setInterval(() => {
+    if ($('#view-monitor').classList.contains('active')) refreshMonitor();
+  }, state.pollMs);
+}
+
+$$('nav button').forEach(b => b.onclick = () => switchTab(b.dataset.tab));
+$$('.tabs-sm button').forEach(b => b.onclick = () => {
+  $$('.tabs-sm button').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  state.dsMode = b.dataset.ds;
+  renderDevices();
+});
+$('#devFilter').oninput = renderDevices;
+$('#pollSelect').onchange = e => { state.pollMs = Number(e.target.value); resetPoll(); };
+$('#refreshBtn').onclick = () => { refreshMonitor(); refreshDatasets(); };
+$('#runSqlBtn').onclick = runSql;
+$('#toggleIlpBtn').onclick = () => { const d = $('#ilpDrawer'); d.style.display = d.style.display === 'none' ? 'block' : 'none'; };
+$('#fillSampleIlpBtn').onclick = () => {
+  const base = Math.floor(Date.now() / 900000) * 900000 - 3600000;
+  $('#ilpInput').value = [
+    `root.st01.inv01 power_kw=42.5,total_kwh=1000.0 ${base + 5000}`,
+    `root.st01.inv01 power_kw=48.2,total_kwh=1012.5 ${base + 905000}`,
+    `root.st01.inv01 power_kw=55.0,total_kwh=1028.0 ${base + 2705000}`
+  ].join('\n');
+};
+$('#sendIlpBtn').onclick = async () => {
+  try {
+    const r = await api('/api/v1/write/ilp', { method: 'POST', body: $('#ilpInput').value });
+    $('#ilpStatus').textContent = '写入成功: ' + JSON.stringify(r);
+    refreshDatasets(); refreshMonitor();
+  } catch (e) { $('#ilpStatus').textContent = '写入失败: ' + e.message; }
+};
+$('#exportCsvBtn').onclick = () => {
+  const r = state.lastResult;
+  if (!r || !r.points) return;
+  const cols = Object.keys(r.points[0] || {});
+  const csv = [cols.join(','), ...r.points.map(p => cols.map(c => p[c]).join(','))].join('\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.download = 'rexdb_query.csv';
+  a.click();
+};
+
+$$('[data-tpl]').forEach(b => b.onclick = () => {
+  const dev = state.schema.devices[0]?.path || 'root.st01.inv01';
+  const t = b.dataset.tpl;
+  const end = Date.now() + 86400000;
+  const map = {
+    last: `SELECT LAST(power_kw) FROM ${dev}`,
+    curve: `SELECT AVG(power_kw) FROM ${dev} WHERE time >= 0 AND time <= ${end} GROUP BY TIME(15m) FILL(LINEAR)`,
+    delta: `SELECT COUNTER_DELTA(total_kwh) FROM ${dev} WHERE time >= 0 AND time <= ${end} GROUP BY TIME(15m)`,
+    integral: `SELECT INTEGRAL(power_kw) FROM ${dev} WHERE time >= 0 AND time <= ${end}`,
+  };
+  $('#sqlInput').value = map[t];
+});
+
+async function runAdmin(path) {
+  $('#adminOut').textContent = '执行中...';
+  try {
+    const r = await api(path, { method: 'POST' });
+    $('#adminOut').textContent = JSON.stringify(r, null, 2);
+    refreshMonitor(); refreshDatasets();
+  } catch (e) { $('#adminOut').textContent = '错误: ' + e.message; }
+}
+$('#btnFlush').onclick = () => runAdmin('/api/v1/admin/flush');
+$('#btnCompact').onclick = () => runAdmin('/api/v1/admin/compact');
+$('#btnVerify').onclick = () => runAdmin('/api/v1/admin/verify');
+
+$('#authBtn').onclick = () => $('#authModal').classList.add('open');
+$('#authCancelBtn').onclick = () => $('#authModal').classList.remove('open');
+$('#authClearBtn').onclick = () => { state.auth = ''; sessionStorage.removeItem('rexdb_auth'); $('#authModal').classList.remove('open'); };
+$('#authSaveBtn').onclick = () => {
+  state.auth = btoa($('#authUser').value + ':' + $('#authPass').value);
+  sessionStorage.setItem('rexdb_auth', state.auth);
+  $('#authModal').classList.remove('open');
+  refreshMonitor(); refreshDatasets();
+};
+
+refreshMonitor();
+refreshDatasets();
+resetPoll();
+</script>
+</body>
+</html>

@@ -5,14 +5,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rexdb_common::{ColumnSchema, DataType, Result, RexError};
+use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError};
 use rexdb_file::ColumnData;
 use rexdb_query::{QueryEngine, QueryResult};
 use rexdb_schema::{AuthSession, AuthStore, Privilege};
 use rexdb_storage::RexEngine;
 
-use crate::http::{json_escape, read_http_request, write_http_json, HttpRequest};
+use crate::http::{json_escape, read_http_request, write_http_html, write_http_json, HttpRequest};
 use crate::ilp::{parse_ilp_batch, IlpLine};
+
+const CONSOLE_HTML: &str = include_str!("console.html");
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -22,6 +24,8 @@ pub struct ServerConfig {
     pub io_timeout_ms: u64,
     /// Optional per-tenant (authenticated user or `"anonymous"`) request rate limit per second.
     pub max_requests_per_sec_per_tenant: Option<u32>,
+    /// Enables the built-in zero-dependency Web Console at `GET /` (disabled by default).
+    pub console_enabled: bool,
 }
 
 impl Default for ServerConfig {
@@ -32,6 +36,7 @@ impl Default for ServerConfig {
             auth_enabled: false,
             io_timeout_ms: 10_000,
             max_requests_per_sec_per_tenant: None,
+            console_enabled: false,
         }
     }
 }
@@ -195,14 +200,29 @@ fn handle_connection(
         }
     };
 
+    if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html" | "/console") {
+        if cfg.console_enabled {
+            let _ = write_http_html(stream, 200, "OK", CONSOLE_HTML);
+        } else {
+            let _ = write_http_json(
+                stream,
+                404,
+                "Not Found",
+                r#"{"error":"Web console is disabled (enable with --console)"}"#,
+            );
+        }
+        return;
+    }
+
     if req.method == "GET" && req.path == "/health" {
         let body = format!(
-            r#"{{"status":"ok","active_files":{},"memory_used_bytes":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"disk_mode":"{:?}"}}"#,
+            r#"{{"status":"ok","active_files":{},"memory_used_bytes":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"disk_mode":"{:?}","console_enabled":{}}}"#,
             engine.active_file_count(),
             engine.memory_pool().total_used_bytes(),
             rexdb_common::global_allocated_bytes(),
             rexdb_common::global_peak_allocated_bytes(),
-            engine.disk_mode()
+            engine.disk_mode(),
+            cfg.console_enabled
         );
         let _ = write_http_json(stream, 200, "OK", &body);
         return;
@@ -293,10 +313,198 @@ fn handle_connection(
                 ),
             }
         }
+        ("GET", "/api/v1/metrics") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
+                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                }
+            }
+            (200, "OK", build_metrics_json(engine))
+        }
+        ("GET", "/api/v1/schema") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
+                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                }
+            }
+            (200, "OK", build_schema_json(engine))
+        }
+        ("GET", "/api/v1/files") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
+                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                }
+            }
+            (200, "OK", build_files_json(engine))
+        }
+        ("POST", "/api/v1/admin/verify") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
+                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                }
+            }
+            match engine.verify_all_files() {
+                Ok(rep) => {
+                    let bad: Vec<String> = rep
+                        .corrupted_files
+                        .iter()
+                        .map(|(p, e)| {
+                            format!(
+                                r#"{{"path":"{}","error":"{}"}}"#,
+                                json_escape(p),
+                                json_escape(e)
+                            )
+                        })
+                        .collect();
+                    let status_str = if rep.corrupted_files.is_empty() {
+                        "ok"
+                    } else {
+                        "corrupted"
+                    };
+                    (
+                        200,
+                        "OK",
+                        format!(
+                            r#"{{"status":"{}","total_files":{},"ok_files":{},"corrupted_files":[{}]}}"#,
+                            status_str,
+                            rep.total_files,
+                            rep.ok_files,
+                            bad.join(",")
+                        ),
+                    )
+                }
+                Err(e) => (
+                    500,
+                    "Internal Server Error",
+                    format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+                ),
+            }
+        }
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
 
     let _ = write_http_json(stream, status, reason, &json);
+}
+
+fn build_metrics_json(engine: &RexEngine) -> String {
+    let pool = engine.memory_pool();
+    let wal = engine.wal_stats();
+    let (templates, tables, devices) = engine.schema_snapshot();
+    let disk_info = engine.disk_space_info();
+    let (avail_str, total_str) = match disk_info {
+        Some(d) => (d.available_bytes.to_string(), d.total_bytes.to_string()),
+        None => ("null".to_string(), "null".to_string()),
+    };
+    format!(
+        r#"{{"max_memory_bytes":{},"total_used_bytes":{},"effective_used_bytes":{},"watermark_level":"{:?}","global_allocator_active":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"pools":{{"write_buffer":{{"used":{},"limit":{}}},"meta_index":{{"used":{},"limit":{}}},"query_exec":{{"used":{},"limit":{}}},"compaction":{{"used":{},"limit":{}}}}},"wal":{{"total_batches":{},"total_fsyncs":{},"sync_mode":"{:?}"}},"disk":{{"mode":"{:?}","available_bytes":{},"total_bytes":{}}},"active_files":{},"device_count":{},"table_count":{},"template_count":{}}}"#,
+        pool.max_memory_bytes(),
+        pool.total_used_bytes(),
+        pool.effective_used_bytes(),
+        pool.watermark_level(),
+        rexdb_common::global_allocator_active(),
+        rexdb_common::global_allocated_bytes(),
+        rexdb_common::global_peak_allocated_bytes(),
+        pool.pool_used_bytes(MemoryPoolKind::WriteBuffer),
+        pool.pool_limit_bytes(MemoryPoolKind::WriteBuffer),
+        pool.pool_used_bytes(MemoryPoolKind::MetaAndIndex),
+        pool.pool_limit_bytes(MemoryPoolKind::MetaAndIndex),
+        pool.pool_used_bytes(MemoryPoolKind::QueryExecution),
+        pool.pool_limit_bytes(MemoryPoolKind::QueryExecution),
+        pool.pool_used_bytes(MemoryPoolKind::Compaction),
+        pool.pool_limit_bytes(MemoryPoolKind::Compaction),
+        wal.total_batches,
+        wal.total_fsyncs,
+        engine.wal_sync_mode(),
+        engine.disk_mode(),
+        avail_str,
+        total_str,
+        engine.active_file_count(),
+        devices.len(),
+        tables.len(),
+        templates.len()
+    )
+}
+
+fn build_schema_json(engine: &RexEngine) -> String {
+    let (templates, tables, devices) = engine.schema_snapshot();
+    let tpls_json: Vec<String> = templates
+        .iter()
+        .map(|t| {
+            let cols: Vec<String> = t
+                .columns
+                .iter()
+                .map(|c| {
+                    format!(
+                        r#"{{"id":{},"name":"{}","data_type":"{:?}"}}"#,
+                        c.id,
+                        json_escape(&c.name),
+                        c.data_type
+                    )
+                })
+                .collect();
+            format!(
+                r#"{{"id":{},"name":"{}","columns":[{}]}}"#,
+                t.id,
+                json_escape(&t.name),
+                cols.join(",")
+            )
+        })
+        .collect();
+    let tbls_json: Vec<String> = tables
+        .iter()
+        .map(|t| {
+            let tags: Vec<String> = t
+                .tag_columns
+                .iter()
+                .map(|s| format!("\"{}\"", json_escape(s)))
+                .collect();
+            format!(
+                r#"{{"table_id":{},"name":"{}","template_id":{},"tag_columns":[{}]}}"#,
+                t.table_id,
+                json_escape(&t.name),
+                t.template_id,
+                tags.join(",")
+            )
+        })
+        .collect();
+    let devs_json: Vec<String> = devices
+        .iter()
+        .map(|d| {
+            format!(
+                r#"{{"device_id":{},"table_id":{},"template_id":{},"path":"{}"}}"#,
+                d.device_id,
+                d.table_id,
+                d.template_id,
+                json_escape(&d.path)
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"templates":[{}],"tables":[{}],"devices":[{}]}}"#,
+        tpls_json.join(","),
+        tbls_json.join(","),
+        devs_json.join(",")
+    )
+}
+
+fn build_files_json(engine: &RexEngine) -> String {
+    let files = engine.list_active_files();
+    let items: Vec<String> = files
+        .iter()
+        .map(|f| {
+            format!(
+                r#"{{"file_id":{},"partition_id":{},"is_seq":{},"min_time":{},"max_time":{},"file_size":{},"rel_path":"{}"}}"#,
+                f.file_id,
+                f.partition_id,
+                f.is_seq,
+                f.min_time,
+                f.max_time,
+                f.file_size,
+                json_escape(&f.rel_path)
+            )
+        })
+        .collect();
+    format!(r#"{{"files":[{}]}}"#, items.join(","))
 }
 
 fn send_err(stream: &mut TcpStream, code: u16, reason: &str, msg: &str) {

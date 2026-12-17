@@ -356,7 +356,21 @@ impl SchemaCatalog {
     }
 
     pub fn all_devices(&self) -> Vec<DeviceEntry> {
-        self.devices_by_path.values().cloned().collect()
+        let mut out: Vec<DeviceEntry> = self.devices_by_path.values().cloned().collect();
+        out.sort_by_key(|d| d.device_id);
+        out
+    }
+
+    pub fn all_templates(&self) -> Vec<DeviceTemplate> {
+        let mut out: Vec<DeviceTemplate> = self.templates.values().cloned().collect();
+        out.sort_by_key(|t| t.id);
+        out
+    }
+
+    pub fn all_tables(&self) -> Vec<TableDef> {
+        let mut out: Vec<TableDef> = self.tables.values().cloned().collect();
+        out.sort_by_key(|t| t.table_id);
+        out
     }
 
     fn touch_lru(&mut self, path: &str) {

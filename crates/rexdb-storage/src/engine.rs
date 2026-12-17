@@ -1009,6 +1009,42 @@ impl RexEngine {
         self.manifest.lock().unwrap().state.files.len()
     }
 
+    /// Returns a deterministic snapshot of all active `.rxf` files registered in `MANIFEST`.
+    pub fn list_active_files(&self) -> Vec<FileMeta> {
+        let mut files: Vec<FileMeta> = self
+            .manifest
+            .lock()
+            .unwrap()
+            .state
+            .files
+            .values()
+            .cloned()
+            .collect();
+        files.sort_by_key(|f| f.file_id);
+        files
+    }
+
+    /// Returns a read-only snapshot of `(templates, tables, devices)` for console/API introspection.
+    pub fn schema_snapshot(
+        &self,
+    ) -> (
+        Vec<rexdb_schema::DeviceTemplate>,
+        Vec<rexdb_schema::TableDef>,
+        Vec<DeviceEntry>,
+    ) {
+        let cat = self.catalog.lock().unwrap();
+        (cat.all_templates(), cat.all_tables(), cat.all_devices())
+    }
+
+    pub fn wal_sync_mode(&self) -> WalSyncMode {
+        self.config.wal_sync_mode
+    }
+
+    /// Probes current OS filesystem space for `data_dir` when supported.
+    pub fn disk_space_info(&self) -> Option<crate::guard::DiskSpaceInfo> {
+        crate::guard::query_os_disk_space(&self.data_dir)
+    }
+
     /// Verifies every active `.rxf` file registered in `MANIFEST` by opening it
     /// and validating its Header, Footer CRC32, and IndexRegion CRC32.
     pub fn verify_all_files(&self) -> Result<VerifyReport> {

@@ -63,6 +63,9 @@ fn main() {
     let mut max_memory_mb: usize = 256;
     let mut auth_enabled = false;
     let mut max_rps_per_tenant: Option<u32> = None;
+    let mut console_enabled = env::var("REXDB_CONSOLE")
+        .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
 
     let mut i = if is_repair { 2 } else { 1 };
     while i < args.len() {
@@ -87,6 +90,14 @@ fn main() {
                 auth_enabled = true;
                 i += 1;
             }
+            "--console" => {
+                console_enabled = true;
+                i += 1;
+            }
+            "--no-console" => {
+                console_enabled = false;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
@@ -107,6 +118,7 @@ fn main() {
         bind_addr: bind_addr.clone(),
         auth_enabled,
         max_requests_per_sec_per_tenant: max_rps_per_tenant,
+        console_enabled,
         ..Default::default()
     };
     let handle = RexServer::new(engine, auth, server_cfg)
@@ -114,11 +126,12 @@ fn main() {
         .expect("Failed to bind RexServer");
 
     println!(
-        "RexDB server listening on http://{} (data_dir={}, max_memory={}MB, auth={}, max_rps_per_tenant={:?})",
+        "RexDB server listening on http://{} (data_dir={}, max_memory={}MB, auth={}, console={}, max_rps_per_tenant={:?})",
         handle.addr(),
         data_dir.display(),
         max_memory_mb,
         auth_enabled,
+        console_enabled,
         max_rps_per_tenant
     );
 
