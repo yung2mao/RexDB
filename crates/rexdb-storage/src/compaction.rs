@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -68,10 +68,11 @@ pub fn plan_compactions(
 /// Executes a compaction task using **streaming per-device merge**:
 /// 1. Pass 1 (Index-only, zero data-page decode): discovers all `(device_id, col_id)` across input files.
 /// 2. Pass 2 (1 device in memory at a time): decodes, merges, filters (tombstones + TTL), and streams
-///    each device directly into `RxfWriter`, immediately dropping device buffers before moving to the next.
+///    each device directly into `RxfWriter`, grouping columns with identical timestamp sets together
+///    without ever zero-padding sparse columns.
 ///
 /// Peak RAM is `O(1 device)` instead of `O(entire partition)`.
-/// Returns `(Option<FileMeta>, rows_dropped)`. Returns `None` if all rows were purged.
+/// Returns `(Option<FileMeta>, rows_dropped, peak_compaction_bytes)`. Returns `None` if all rows were purged.
 pub fn execute_compaction_task<F>(
     rxf_root: &Path,
     task: &CompactionTask,
@@ -92,13 +93,13 @@ where
         let full_path = rxf_root.join(&fmeta.rel_path);
         let reader = RxfReader::open(&full_path)?;
         for (dev_id, col_id, dt) in reader.device_columns() {
-            dev_plan
+            let entry = dev_plan
                 .entry(dev_id)
                 .or_default()
                 .entry(col_id)
-                .or_insert_with(|| (dt, Vec::new()))
-                .1
-                .push(file_idx);
+                .or_insert_with(|| (dt, Vec::new()));
+            entry.0 = dt;
+            entry.1.push(file_idx);
         }
         readers.push(reader);
     }
@@ -124,6 +125,10 @@ where
             for file_idx in file_indices {
                 let (ts_vec, col_data) =
                     readers[file_idx].read_device_range(device_id, col_id, i64::MIN, i64::MAX)?;
+                if col_data.data_type() != dt {
+                    rows_dropped += ts_vec.len();
+                    continue;
+                }
                 let est_bytes = (ts_vec.len() * 8 + col_data.raw_byte_size()) * 5 / 4;
                 if est_bytes > 0 {
                     let res = memory_pool.try_reserve(MemoryPoolKind::Compaction, est_bytes)?;
@@ -156,31 +161,26 @@ where
             continue;
         }
 
-        let mut ts_set: BTreeSet<Timestamp> = BTreeSet::new();
-        for (_, pts) in col_merged.values() {
-            for &t in pts.keys() {
-                ts_set.insert(t);
+        // Group columns sharing identical timestamp vectors into one DeviceBatch (dense fast-path),
+        // keeping sparse columns in separate batches with ZERO 0-padding.
+        let mut groups: Vec<(Vec<Timestamp>, Vec<(ColumnId, ColumnData)>)> = Vec::new();
+        for (col_id, (dt, pts)) in col_merged {
+            let (ts_vec, col_data) = materialize_column_exact(dt, pts);
+            if ts_vec.is_empty() {
+                continue;
+            }
+            min_time = min_time.min(ts_vec[0]);
+            max_time = max_time.max(*ts_vec.last().unwrap());
+            if let Some(group) = groups.iter_mut().find(|(gts, _)| *gts == ts_vec) {
+                group.1.push((col_id, col_data));
+            } else {
+                groups.push((ts_vec, vec![(col_id, col_data)]));
             }
         }
-        if ts_set.is_empty() {
+
+        if groups.is_empty() {
             continue;
         }
-
-        let timestamps: Vec<Timestamp> = ts_set.into_iter().collect();
-        min_time = min_time.min(timestamps[0]);
-        max_time = max_time.max(*timestamps.last().unwrap());
-
-        let mut columns = Vec::with_capacity(col_merged.len());
-        for (col_id, (dt, pts)) in col_merged {
-            let col_data = build_column_for_timestamps(dt, &timestamps, &pts);
-            columns.push((col_id, col_data));
-        }
-
-        let batch = DeviceBatch {
-            device_id,
-            timestamps,
-            columns,
-        };
 
         if writer.is_none() {
             if let Some(parent) = full_path.parent() {
@@ -188,9 +188,17 @@ where
             }
             writer = Some(RxfWriter::create_atomic(&full_path, rxf_options.clone())?);
         }
-        writer.as_mut().unwrap().write_device_batch(&batch)?;
+        let w = writer.as_mut().unwrap();
+        for (timestamps, columns) in groups {
+            let batch = DeviceBatch {
+                device_id,
+                timestamps,
+                columns,
+            };
+            w.write_device_batch(&batch)?;
+        }
         drop(dev_reservations);
-        // `batch`, per-device buffers, and CompactionPool reservations are released before next device!
+        // `groups`, per-device buffers, and CompactionPool reservations are released before next device!
     }
 
     // Explicitly close all input readers before caller deletes old files (required on Windows)
@@ -214,71 +222,73 @@ where
     Ok((Some(meta), rows_dropped, peak_compaction_bytes))
 }
 
-fn build_column_for_timestamps(
+/// Converts a column's exact `(timestamp -> point)` map into `(Vec<Timestamp>, ColumnData)`
+/// without inserting any synthetic or zero-padded values.
+fn materialize_column_exact(
     dt: DataType,
-    timestamps: &[Timestamp],
-    pts: &BTreeMap<Timestamp, ColumnDataPoint>,
-) -> ColumnData {
+    pts: BTreeMap<Timestamp, ColumnDataPoint>,
+) -> (Vec<Timestamp>, ColumnData) {
+    let mut timestamps = Vec::with_capacity(pts.len());
     match dt {
         DataType::Boolean => {
-            let v = timestamps
-                .iter()
-                .map(|t| match pts.get(t) {
-                    Some(ColumnDataPoint::Bool(x)) => *x,
-                    _ => false,
-                })
-                .collect();
-            ColumnData::Bool(v)
+            let mut vals = Vec::with_capacity(pts.len());
+            for (t, pt) in pts {
+                if let ColumnDataPoint::Bool(x) = pt {
+                    timestamps.push(t);
+                    vals.push(x);
+                }
+            }
+            (timestamps, ColumnData::Bool(vals))
         }
         DataType::Int32 => {
-            let v = timestamps
-                .iter()
-                .map(|t| match pts.get(t) {
-                    Some(ColumnDataPoint::Int32(x)) => *x,
-                    _ => 0,
-                })
-                .collect();
-            ColumnData::Int32(v)
+            let mut vals = Vec::with_capacity(pts.len());
+            for (t, pt) in pts {
+                if let ColumnDataPoint::Int32(x) = pt {
+                    timestamps.push(t);
+                    vals.push(x);
+                }
+            }
+            (timestamps, ColumnData::Int32(vals))
         }
         DataType::Int64 => {
-            let v = timestamps
-                .iter()
-                .map(|t| match pts.get(t) {
-                    Some(ColumnDataPoint::Int64(x)) => *x,
-                    _ => 0,
-                })
-                .collect();
-            ColumnData::Int64(v)
+            let mut vals = Vec::with_capacity(pts.len());
+            for (t, pt) in pts {
+                if let ColumnDataPoint::Int64(x) = pt {
+                    timestamps.push(t);
+                    vals.push(x);
+                }
+            }
+            (timestamps, ColumnData::Int64(vals))
         }
         DataType::Float32 => {
-            let v = timestamps
-                .iter()
-                .map(|t| match pts.get(t) {
-                    Some(ColumnDataPoint::Float32(x)) => *x,
-                    _ => 0.0,
-                })
-                .collect();
-            ColumnData::Float32(v)
+            let mut vals = Vec::with_capacity(pts.len());
+            for (t, pt) in pts {
+                if let ColumnDataPoint::Float32(x) = pt {
+                    timestamps.push(t);
+                    vals.push(x);
+                }
+            }
+            (timestamps, ColumnData::Float32(vals))
         }
         DataType::Float64 => {
-            let v = timestamps
-                .iter()
-                .map(|t| match pts.get(t) {
-                    Some(ColumnDataPoint::Float64(x)) => *x,
-                    _ => 0.0,
-                })
-                .collect();
-            ColumnData::Float64(v)
+            let mut vals = Vec::with_capacity(pts.len());
+            for (t, pt) in pts {
+                if let ColumnDataPoint::Float64(x) = pt {
+                    timestamps.push(t);
+                    vals.push(x);
+                }
+            }
+            (timestamps, ColumnData::Float64(vals))
         }
         DataType::String => {
-            let v = timestamps
-                .iter()
-                .map(|t| match pts.get(t) {
-                    Some(ColumnDataPoint::String(s)) => s.clone(),
-                    _ => String::new(),
-                })
-                .collect();
-            ColumnData::String(v)
+            let mut vals = Vec::with_capacity(pts.len());
+            for (t, pt) in pts {
+                if let ColumnDataPoint::String(x) = pt {
+                    timestamps.push(t);
+                    vals.push(x);
+                }
+            }
+            (timestamps, ColumnData::String(vals))
         }
     }
 }

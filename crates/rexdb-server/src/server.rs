@@ -12,7 +12,7 @@ use rexdb_schema::{AuthSession, AuthStore, Privilege};
 use rexdb_storage::RexEngine;
 
 use crate::http::{json_escape, read_http_request, write_http_html, write_http_json, HttpRequest};
-use crate::ilp::{parse_ilp_batch, IlpLine};
+use crate::ilp::{parse_ilp_batch_lenient, IlpLine, IlpValue};
 
 const CONSOLE_HTML: &str = include_str!("console.html");
 
@@ -713,27 +713,57 @@ fn send_err(stream: &mut TcpStream, code: u16, reason: &str, msg: &str) {
     let _ = write_http_json(stream, code, reason, &body);
 }
 
+struct RejectedItem {
+    line: usize,
+    device: String,
+    field: Option<String>,
+    error: String,
+}
+
+impl RejectedItem {
+    fn to_json(&self) -> String {
+        match &self.field {
+            Some(f) => format!(
+                r#"{{"line":{},"device":"{}","field":"{}","error":"{}"}}"#,
+                self.line,
+                json_escape(&self.device),
+                json_escape(f),
+                json_escape(&self.error)
+            ),
+            None => format!(
+                r#"{{"line":{},"device":"{}","error":"{}"}}"#,
+                self.line,
+                json_escape(&self.device),
+                json_escape(&self.error)
+            ),
+        }
+    }
+}
+
 fn handle_ilp_write(
     req: &HttpRequest,
     engine: &RexEngine,
     auth: &AuthStore,
     session: Option<&AuthSession>,
 ) -> (u16, &'static str, String) {
-    let lines = match parse_ilp_batch(&req.body) {
-        Ok(l) => l,
-        Err(e) => {
-            return (
-                400,
-                "Bad Request",
-                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
-            )
-        }
-    };
-    if lines.is_empty() {
-        return (200, "OK", r#"{"written_points":0}"#.to_string());
+    let replace_type = req.query_bool("replace_type");
+    let (lines, parse_errors) = parse_ilp_batch_lenient(&req.body);
+
+    let mut rejected: Vec<RejectedItem> = parse_errors
+        .into_iter()
+        .map(|(line, error)| RejectedItem {
+            line,
+            device: String::new(),
+            field: None,
+            error,
+        })
+        .collect();
+
+    if lines.is_empty() && rejected.is_empty() {
+        return (200, "OK", r#"{"written_points":0,"rejected":[]}"#.to_string());
     }
 
-    // Group lines by canonical device path
+    // Group valid parsed lines by canonical device path
     let mut grouped: BTreeMap<String, Vec<IlpLine>> = BTreeMap::new();
     for line in lines {
         grouped
@@ -754,86 +784,195 @@ fn handle_ilp_write(
             }
         }
 
+        // Preserve input order on identical timestamps while sorting chronologically
         dev_lines.sort_by_key(|l| l.timestamp);
-        if let Err(e) = ensure_ilp_device_registered(engine, &dev_path, &dev_lines[0]) {
-            return (
-                400,
-                "Bad Request",
-                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
-            );
-        }
 
-        let mut field_names: Vec<String> = Vec::new();
-        for (fname, _) in &dev_lines[0].fields {
-            field_names.push(fname.clone());
-        }
-
-        let mut col_ids = Vec::with_capacity(field_names.len());
-        for fname in &field_names {
-            match engine.resolve_column_id(&dev_path, fname) {
-                Ok(cid) => col_ids.push(cid),
-                Err(e) => {
-                    return (
-                        400,
-                        "Bad Request",
-                        format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
-                    )
+        if !engine.device_exists(&dev_path) {
+            if let Err(e) = register_ilp_device_from_batch(engine, &dev_path, &dev_lines) {
+                for l in &dev_lines {
+                    rejected.push(RejectedItem {
+                        line: l.line_no,
+                        device: dev_path.clone(),
+                        field: None,
+                        error: e.to_string(),
+                    });
                 }
+                continue;
             }
         }
 
-        let timestamps: Vec<i64> = dev_lines.iter().map(|l| l.timestamp).collect();
-        let mut col_vecs: Vec<Vec<f64>> =
-            vec![Vec::with_capacity(dev_lines.len()); field_names.len()];
-        for l in &dev_lines {
-            for (idx, fname) in field_names.iter().enumerate() {
-                let val = l
-                    .fields
-                    .iter()
-                    .find(|(k, _)| k == fname)
-                    .map(|(_, v)| *v)
-                    .unwrap_or(0.0);
-                col_vecs[idx].push(val);
+        // Per-column exact (timestamps, values) accumulation: ZERO 0-padding for missing fields!
+        // Maps col_id -> (DataType, Vec<Timestamp>, ColumnData)
+        let mut col_buffers: BTreeMap<u16, (DataType, Vec<i64>, ColumnData)> = BTreeMap::new();
+        let mut accepted_line_count = 0usize;
+
+        for line in &dev_lines {
+            let mut line_had_accepted_field = false;
+            for (fname, val) in &line.fields {
+                let incoming_dt = val.data_type();
+                let schema_res = match engine.resolve_column_schema(&dev_path, fname) {
+                    Ok(cs) => Ok(cs),
+                    Err(_) => {
+                        // Dynamically append newly seen column to device template
+                        match engine.add_columns(&dev_path, &[(fname.clone(), incoming_dt)]) {
+                            Ok(_) => engine.resolve_column_schema(&dev_path, fname),
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+
+                let col_schema = match schema_res {
+                    Ok(cs) => cs,
+                    Err(e) => {
+                        rejected.push(RejectedItem {
+                            line: line.line_no,
+                            device: dev_path.clone(),
+                            field: Some(fname.clone()),
+                            error: e.to_string(),
+                        });
+                        continue;
+                    }
+                };
+
+                let effective_schema = if col_schema.data_type != incoming_dt {
+                    if replace_type {
+                        match engine.replace_column_type(&dev_path, fname, incoming_dt) {
+                            Ok(updated) => {
+                                // Drop any earlier points buffered in this same HTTP batch under the old type
+                                col_buffers.remove(&updated.id);
+                                updated
+                            }
+                            Err(e) => {
+                                rejected.push(RejectedItem {
+                                    line: line.line_no,
+                                    device: dev_path.clone(),
+                                    field: Some(fname.clone()),
+                                    error: e.to_string(),
+                                });
+                                continue;
+                            }
+                        }
+                    } else {
+                        rejected.push(RejectedItem {
+                            line: line.line_no,
+                            device: dev_path.clone(),
+                            field: Some(fname.clone()),
+                            error: format!(
+                                "Type mismatch for column '{}': expected {:?}, got {:?}",
+                                fname, col_schema.data_type, incoming_dt
+                            ),
+                        });
+                        continue;
+                    }
+                } else {
+                    col_schema
+                };
+
+                let entry = col_buffers.entry(effective_schema.id).or_insert_with(|| {
+                    (
+                        effective_schema.data_type,
+                        Vec::new(),
+                        ColumnData::empty_of(effective_schema.data_type),
+                    )
+                });
+                entry.1.push(line.timestamp);
+                push_ilp_value(&mut entry.2, val);
+                line_had_accepted_field = true;
+            }
+            if line_had_accepted_field {
+                accepted_line_count += 1;
             }
         }
 
-        let columns: Vec<(u16, ColumnData)> = col_ids
-            .into_iter()
-            .zip(col_vecs.into_iter().map(ColumnData::Float64))
-            .collect();
-
-        if let Err(e) = engine.write_batch(&dev_path, timestamps, columns) {
-            return (
-                500,
-                "Internal Server Error",
-                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
-            );
+        if col_buffers.is_empty() {
+            continue;
         }
-        total_rows += dev_lines.len();
+
+        // Group columns sharing identical timestamp vectors into one write_batch (dense fast-path),
+        // keeping sparse columns separate so missing values are NEVER padded with 0.
+        let mut batch_groups: Vec<(Vec<i64>, Vec<(u16, ColumnData)>)> = Vec::new();
+        for (col_id, (_, ts_vec, col_data)) in col_buffers {
+            if let Some(g) = batch_groups.iter_mut().find(|(gts, _)| *gts == ts_vec) {
+                g.1.push((col_id, col_data));
+            } else {
+                batch_groups.push((ts_vec, vec![(col_id, col_data)]));
+            }
+        }
+
+        let mut dev_write_ok = true;
+        for (ts_vec, cols) in batch_groups {
+            if let Err(e) = engine.write_batch(&dev_path, ts_vec, cols) {
+                dev_write_ok = false;
+                rejected.push(RejectedItem {
+                    line: dev_lines[0].line_no,
+                    device: dev_path.clone(),
+                    field: None,
+                    error: e.to_string(),
+                });
+            }
+        }
+        if dev_write_ok {
+            total_rows += accepted_line_count;
+        }
     }
 
-    (200, "OK", format!(r#"{{"written_points":{total_rows}}}"#))
+    let rejected_json: Vec<String> = rejected.iter().map(|r| r.to_json()).collect();
+    if total_rows == 0 && !rejected.is_empty() {
+        let first_err = json_escape(&rejected[0].error);
+        (
+            400,
+            "Bad Request",
+            format!(
+                r#"{{"written_points":0,"rejected":[{}],"error":"{}"}}"#,
+                rejected_json.join(","),
+                first_err
+            ),
+        )
+    } else {
+        (
+            200,
+            "OK",
+            format!(
+                r#"{{"written_points":{},"rejected":[{}]}}"#,
+                total_rows,
+                rejected_json.join(",")
+            ),
+        )
+    }
 }
 
-fn ensure_ilp_device_registered(
+fn push_ilp_value(dst: &mut ColumnData, val: &IlpValue) {
+    match (dst, val) {
+        (ColumnData::Float64(v), IlpValue::Float64(x)) => v.push(*x),
+        (ColumnData::Int64(v), IlpValue::Int64(x)) => v.push(*x),
+        (ColumnData::Bool(v), IlpValue::Boolean(x)) => v.push(*x),
+        (ColumnData::String(v), IlpValue::String(s)) => v.push(s.clone()),
+        _ => {}
+    }
+}
+
+fn register_ilp_device_from_batch(
     engine: &RexEngine,
     dev_path: &str,
-    sample: &IlpLine,
+    dev_lines: &[IlpLine],
 ) -> Result<()> {
-    if engine
-        .resolve_column_id(dev_path, &sample.fields[0].0)
-        .is_ok()
-    {
-        return Ok(());
+    // Infer initial schema from first appearance of each field across the batch
+    // (Float64 / String by default, or explicit Int64 / Boolean; never Float32).
+    let mut seen: Vec<(String, DataType)> = Vec::new();
+    for line in dev_lines {
+        for (fname, val) in &line.fields {
+            if !seen.iter().any(|(n, _)| n == fname) {
+                seen.push((fname.clone(), val.data_type()));
+            }
+        }
     }
-
-    let field_schemas: Vec<ColumnSchema> = sample
-        .fields
-        .iter()
+    let field_schemas: Vec<ColumnSchema> = seen
+        .into_iter()
         .enumerate()
-        .map(|(i, (name, _))| ColumnSchema::new(i as u16, name.clone(), DataType::Float64))
+        .map(|(i, (name, dt))| ColumnSchema::new(i as u16, name, dt))
         .collect();
 
+    let sample = &dev_lines[0];
     if sample.tags.is_empty() {
         let tpl_name = format!("ilp_tpl_{dev_path}");
         let tpl_id = engine.register_template(tpl_name, field_schemas)?;

@@ -985,3 +985,98 @@ cargo test --workspace -- --nocapture
 ### 20.4 说明
 
 本轮没有改动任何项目代码。
+
+---
+
+## 21. 功能优化轮测试（2026-12-17 14:47 代码，Windows + Linux）
+
+执行命令（两个平台相同）：
+
+```bash
+cargo check --workspace --all-targets
+cargo test --workspace -- --nocapture
+```
+
+### 21.1 结论
+
+**FAIL：编译 0 警告，但测试 41/42，`rexdb-server` 的 `test_m4_server_rbac_acl_enforcement` 在两个平台上都失败。** 这不是测试本身的问题，是一个用户可见的行为回退：用 ILP 写入后再用同样的 tag 顺序查询，会查不到设备。
+
+| 命令 | Windows | Linux |
+|---|---|---|
+| `cargo check --workspace --all-targets` | 退出码 0，0 errors，0 warnings | 同左（强制全量，7 个 crate） |
+| `cargo test --workspace -- --nocapture` | 退出码 101 | 退出码 101 |
+| 同上，加 `--no-fail-fast` 看全部 crate | **41 通过 / 1 失败** | 同左 |
+
+指定的命令不带 `--no-fail-fast`，在 `rexdb-server` 的测试二进制失败后就停止，`rexdb-storage` 的 13 个测试在那次运行里没有执行。加 `--no-fail-fast` 重跑后，`rexdb-storage` 13/13 通过。
+
+| crate | 测试 | 结果 |
+|---|---|---|
+| `rexdb-common` | 2 | 通过 |
+| `rexdb-encoding` | 8 | 通过 |
+| `rexdb-file` | 2 | 通过 |
+| `rexdb-query` | 4 | 通过 |
+| `rexdb-schema` | 4（+1） | 通过 |
+| `rexdb-server` | 9（+1） | **8 通过，1 失败** |
+| `rexdb-storage` | 13（+1） | 通过 |
+
+### 21.2 失败详情
+
+```text
+thread 'tests::test_m4_server_rbac_acl_enforcement' panicked at crates\rexdb-server\src\lib.rs:214:9:
+assertion `left == right` failed: body={"error":"Schema mismatch: Device 'tbl::pv_plant/station=st01/inv=inv01' not registered"}
+  left: 400
+ right: 200
+```
+
+Windows 上单独重跑 5 次，5 次失败。
+
+测试流程：用 ILP 写入 `pv_plant,station=st01,inv=inv01 power_kw=55.5`（返回 200），随后执行 `SELECT LAST(power_kw) FROM tbl::pv_plant/station=st01/inv=inv01`，期望 200，实际 400 “设备未注册”。
+
+### 21.3 根因（已复现确认）
+
+本轮在 ILP 解析器里新增了“按 tag key 排序”（`ilp.rs`，`tags.sort_by(...)`，注释写的是让 `a=1,b=2` 和 `b=2,a=1` 映射到同一设备）。副作用是设备注册路径的 tag 顺序变了：
+
+1. 解析器把 tags 排序成 `[inv, station]`。
+2. `register_ilp_device_from_batch`（`server.rs:954`）用排好序的 tags 建表，表的 `tag_columns` 变成 `["inv", "station"]`。
+3. `register_table_device`（`catalog.rs`）按表的 `tag_columns` 顺序拼路径，设备被注册为 `tbl::pv_plant/inv=inv01/station=st01`。
+4. 查询时 `get_device` 按字符串原样查 `devices_by_path`，不做规范化。查询语句里的路径是用户写的输入顺序 `station=st01/inv=inv01`，查不到。
+
+用一个临时 example 复现（跑完已删除），关闭 auth，流程与测试相同：
+
+```text
+ILP write (station,inv order)     -> 200 {"written_points":1,"rejected":[]}
+query: input order (station/inv)   -> 400 {"error":"Schema mismatch: Device 'tbl::pv_plant/station=st01/inv=inv01' not registered"}
+query: sorted order (inv/station)  -> 200 {"type":"last","timestamp":1765814405000,"value":55.5}
+/api/v1/schema 返回的 tag_columns: ["inv","station"]，设备路径: "tbl::pv_plant/inv=inv01/station=st01"
+```
+
+数据没有丢，只是路径的规范形式和用户书写的不一致。上一轮没有排序，路径就是输入顺序，所以同一个测试能通过。
+
+**影响**：任何按 `station=...,inv=...` 顺序写入的客户端，用同样的顺序查询都会得到 400。表模型的设备路径变成了“按字母序”，而且这个顺序取决于建表时第一批数据的 tag，用户无从得知。
+
+**修法建议**（未改动代码）：在查找 `tbl::` 路径时做规范化，即根据表定义的 `tag_columns` 顺序重排查询路径里的 tag，再去 `devices_by_path` 取。这样输入顺序和排序顺序都能查到，也保留了“tag 顺序不同算同一设备”的设计意图。只改测试里的路径常量能让测试通过，但用户可见的问题还在。
+
+### 21.4 一个掩盖问题的设计
+
+`handle_ilp_write` 在设备注册失败时不再返回错误码，而是把该行放进响应体的 `rejected` 数组、整体仍返回 200（`server.rs`）。这让“写入被拒绝”只能从响应体里看出来。本例中写入是成功的，所以不是这次失败的原因；但测试里 `assert_eq!(code, 200)` 这种断言方式无法发现“返回 200 但数据全被拒绝”的情况。建议这些测试同时断言 `rejected` 为空或 `written_points` 等于预期。
+
+### 21.5 额外检查：soak 没有回退
+
+MemTable、Compaction 和引擎本轮都有改动，所以额外跑了 `edge_memory_soak`（不在指定命令内）：
+
+| 预算 | Linux 峰值 RSS | Windows 峰值 Working Set | Compaction |
+|---|---|---|---|
+| 16 MB（默认） | 8.2~8.4 MiB | 15.9 MiB | 5 → 1 |
+| 4 MB | 9.4 MiB | 未测 | 19 → 1 |
+| 64 MB | 22.9 MiB | 27.5 MiB | 2 → 1 |
+
+与第 18 节相比：Linux 持平；Windows 16 MB 档的峰值从 11.7 升到 15.9 MiB，全局堆峰值从 5.23 升到 7.73 MB（Linux 仍是 5.23），仍在预算内。Compaction 耗时在 Linux 上有一次到 1421 ms，其余 580~760 ms。
+
+### 21.6 本轮其他新增（测试通过的部分）
+
+- ILP 支持反引号转义标识符、稀疏字段不补零、严格类型隔离、`replace_type` 替换列类型（`test_write_rules_backtick_sparse_no_zero_pad_type_isolation_and_replace`）。
+- 模板支持动态加列和修改列类型（`add_columns_to_template`、`alter_column_type`）。
+- 设备路径校验（`validate_device_path`）。
+- `admin/ttl` 的 `now_ms` 仍在（20.3 节第 1 点）。
+
+本轮没有改动任何项目代码。

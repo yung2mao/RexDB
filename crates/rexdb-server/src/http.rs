@@ -8,6 +8,7 @@ use rexdb_common::{Result, RexError};
 pub struct HttpRequest {
     pub method: String,
     pub path: String,
+    pub query: HashMap<String, String>,
     pub headers: HashMap<String, String>,
     pub body: String,
 }
@@ -15,6 +16,16 @@ pub struct HttpRequest {
 impl HttpRequest {
     pub fn header(&self, key: &str) -> Option<&str> {
         self.headers.get(&key.to_ascii_lowercase()).map(|s| s.as_str())
+    }
+
+    pub fn query_param(&self, key: &str) -> Option<&str> {
+        self.query.get(key).map(|s| s.as_str())
+    }
+
+    pub fn query_bool(&self, key: &str) -> bool {
+        self.query_param(key)
+            .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false)
     }
 
     /// Extracts `(username, password)` from an `Authorization: Basic <b64>` header.
@@ -40,7 +51,22 @@ pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> 
         return Err(RexError::InvalidFormat("Malformed HTTP request line".into()));
     }
     let method = parts[0].to_ascii_uppercase();
-    let path = parts[1].split('?').next().unwrap_or(parts[1]).to_string();
+    let (path, query) = if let Some((p, qs)) = parts[1].split_once('?') {
+        let mut qmap = HashMap::new();
+        for pair in qs.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            if let Some((k, v)) = pair.split_once('=') {
+                qmap.insert(k.to_string(), v.to_string());
+            } else {
+                qmap.insert(pair.to_string(), "true".to_string());
+            }
+        }
+        (p.to_string(), qmap)
+    } else {
+        (parts[1].to_string(), HashMap::new())
+    };
 
     let mut headers = HashMap::new();
     let mut content_len = 0usize;
@@ -75,6 +101,7 @@ pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> 
     Ok(Some(HttpRequest {
         method,
         path,
+        query,
         headers,
         body,
     }))

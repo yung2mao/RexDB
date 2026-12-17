@@ -632,4 +632,168 @@ mod tests {
         assert_eq!(cfg.global_ttl_ms, Some(86_400_000));
         assert!(parse_config_str("unknown_key = 1").is_err());
     }
+
+    #[test]
+    fn test_write_rules_backtick_sparse_no_zero_pad_type_isolation_and_replace() {
+        let dir = std::env::temp_dir().join("rexdb_write_rules_hardening");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let base_ts: i64 = 1_765_814_400_000;
+        let dev = "root.test01.`rt@1`";
+
+        // 1. Backtick path + auto-inference (bare int -> Float64, quoted -> String, 10i -> Int64, true -> Boolean)
+        //    + sparse fields (no 0-padding!)
+        let batch1 = format!(
+            "{dev} power_kw=10,status=\"init\",cnt=1i,online=true {}\n\
+             {dev} power_kw=20.5,`temp@1`=36.5 {}\n\
+             {dev} `temp@1`=37.0 {}\n",
+            base_ts + 1_000,
+            base_ts + 2_000,
+            base_ts + 3_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/write/ilp", None, &batch1);
+        assert_eq!(code, 200, "batch1={body}");
+        assert!(body.contains("\"written_points\":3"), "batch1={body}");
+        assert!(body.contains("\"rejected\":[]"), "batch1={body}");
+
+        // Verify inferred types: never Float32; bare numeric -> Float64, string -> String, explicit Int64/Boolean
+        assert_eq!(
+            engine.resolve_column_schema(dev, "power_kw").unwrap().data_type,
+            rexdb_common::DataType::Float64
+        );
+        assert_eq!(
+            engine.resolve_column_schema(dev, "status").unwrap().data_type,
+            rexdb_common::DataType::String
+        );
+        assert_eq!(
+            engine.resolve_column_schema(dev, "cnt").unwrap().data_type,
+            rexdb_common::DataType::Int64
+        );
+        assert_eq!(
+            engine.resolve_column_schema(dev, "online").unwrap().data_type,
+            rexdb_common::DataType::Boolean
+        );
+        assert_eq!(
+            engine.resolve_column_schema(dev, "`temp@1`").unwrap().data_type,
+            rexdb_common::DataType::Float64
+        );
+
+        // Flush + second sparse write + flush + compact: verify ZERO 0-padding across MemTable, Flush, and Compaction!
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+
+        // 2. Partial-success isolation on type mismatch + invalid unescaped path + dynamic column append
+        let batch2 = format!(
+            "root.test01.rt@1 power_kw=99.0 {}\n\
+             {dev} power_kw=\"wrong_type\",`temp@1`=38.0,note=\"ok\" {}\n\
+             {dev} power_kw=30.0,`temp@1`=39.0 {}\n",
+            base_ts + 4_000,
+            base_ts + 4_000,
+            base_ts + 5_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/write/ilp", None, &batch2);
+        assert_eq!(code, 200, "batch2={body}");
+        assert!(body.contains("\"written_points\":2"), "batch2={body}");
+        assert!(body.contains("Type mismatch"), "batch2={body}");
+        assert!(body.contains("Invalid unescaped identifier"), "batch2={body}");
+
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/compact", None, "").0, 200);
+
+        // Verify exact timestamps & values with ZERO 0-padding:
+        // power_kw should ONLY have ts+1s (10.0), ts+2s (20.5), ts+5s (30.0) — NOT ts+3s or ts+4s!
+        let p_id = engine.resolve_column_id(dev, "power_kw").unwrap();
+        let (p_ts, p_col) = engine
+            .query_range(dev, p_id, base_ts, base_ts + 10_000)
+            .unwrap();
+        assert_eq!(p_ts, vec![base_ts + 1_000, base_ts + 2_000, base_ts + 5_000]);
+        assert_eq!(p_col, rexdb_file::ColumnData::Float64(vec![10.0, 20.5, 30.0]));
+
+        // `temp@1` should ONLY have ts+2s, ts+3s, ts+4s, ts+5s — NOT ts+1s!
+        let t_id = engine.resolve_column_id(dev, "`temp@1`").unwrap();
+        let (t_ts, t_col) = engine
+            .query_range(dev, t_id, base_ts, base_ts + 10_000)
+            .unwrap();
+        assert_eq!(
+            t_ts,
+            vec![
+                base_ts + 2_000,
+                base_ts + 3_000,
+                base_ts + 4_000,
+                base_ts + 5_000
+            ]
+        );
+        assert_eq!(
+            t_col,
+            rexdb_file::ColumnData::Float64(vec![36.5, 37.0, 38.0, 39.0])
+        );
+
+        // Dynamically appended `note` column should ONLY have ts+4s ("ok")
+        let n_id = engine.resolve_column_id(dev, "note").unwrap();
+        let (n_ts, n_col) = engine
+            .query_range(dev, n_id, base_ts, base_ts + 10_000)
+            .unwrap();
+        assert_eq!(n_ts, vec![base_ts + 4_000]);
+        assert_eq!(n_col, rexdb_file::ColumnData::String(vec!["ok".into()]));
+
+        // 3. Optional replace_type=true: deletes old Float64 values of power_kw, alters type to String, writes new value
+        let batch3 = format!("{dev} power_kw=\"replaced_v1\" {}\n", base_ts + 6_000);
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/write/ilp?replace_type=true",
+            None,
+            &batch3,
+        );
+        assert_eq!(code, 200, "batch3={body}");
+        assert!(body.contains("\"written_points\":1"), "batch3={body}");
+        assert!(body.contains("\"rejected\":[]"), "batch3={body}");
+
+        assert_eq!(
+            engine.resolve_column_schema(dev, "power_kw").unwrap().data_type,
+            rexdb_common::DataType::String
+        );
+        let (p_ts2, p_col2) = engine
+            .query_range(dev, p_id, base_ts, base_ts + 10_000)
+            .unwrap();
+        assert_eq!(p_ts2, vec![base_ts + 6_000]);
+        assert_eq!(
+            p_col2,
+            rexdb_file::ColumnData::String(vec!["replaced_v1".into()])
+        );
+
+        // 4. Canonical TAG sorting in ILP: `b=2,a=1` and `a=1,b=2` map to the same table device
+        let tag_batch = format!(
+            "pv_tbl,b=2,a=1 val=1.5 {}\n\
+             pv_tbl,a=1,b=2 val=2.5 {}\n",
+            base_ts + 1_000,
+            base_ts + 2_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/write/ilp", None, &tag_batch);
+        assert_eq!(code, 200, "tag_batch={body}");
+        assert!(body.contains("\"written_points\":2"), "tag_batch={body}");
+        let tbl_dev = "tbl::pv_tbl/a=1/b=2";
+        let v_id = engine.resolve_column_id(tbl_dev, "val").unwrap();
+        let (v_ts, v_col) = engine
+            .query_range(tbl_dev, v_id, base_ts, base_ts + 10_000)
+            .unwrap();
+        assert_eq!(v_ts, vec![base_ts + 1_000, base_ts + 2_000]);
+        assert_eq!(v_col, rexdb_file::ColumnData::Float64(vec![1.5, 2.5]));
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

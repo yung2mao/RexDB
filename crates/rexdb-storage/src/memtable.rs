@@ -6,85 +6,67 @@ use rexdb_common::{
 };
 use rexdb_file::{ColumnData, DeviceBatch};
 
-/// Columnar contiguous storage for a single device track (Seq or Unseq).
-/// Eliminates per-row `HashMap` heap allocations (~7x lower RSS and much higher write throughput).
-struct ColumnTrack {
+/// Contiguous per-column time-series buffer inside a `ColumnTrack`.
+/// Storing timestamps per column eliminates cross-column zero-padding when columns arrive sparsely
+/// or are dynamically appended after device creation.
+struct ColumnSeries {
     timestamps: Vec<Timestamp>,
-    columns: HashMap<ColumnId, ColumnData>,
+    data: ColumnData,
     is_strictly_sorted: bool,
 }
 
-impl ColumnTrack {
-    fn new() -> Self {
+impl ColumnSeries {
+    fn from_batch(timestamps: &[Timestamp], data: &ColumnData, strictly_sorted: bool) -> Self {
         Self {
-            timestamps: Vec::new(),
-            columns: HashMap::new(),
-            is_strictly_sorted: true,
+            timestamps: timestamps.to_vec(),
+            data: data.clone(),
+            is_strictly_sorted: strictly_sorted,
         }
     }
 
-    fn is_empty(&self) -> bool {
-        self.timestamps.is_empty()
-    }
-
-    fn append_whole_batch(&mut self, batch: &DeviceBatch, batch_strictly_sorted: bool) {
+    fn append_slice(
+        &mut self,
+        timestamps: &[Timestamp],
+        data: &ColumnData,
+        slice_strictly_sorted: bool,
+    ) {
         if !self.timestamps.is_empty() {
-            if let (Some(&last_ts), Some(&first_new)) =
-                (self.timestamps.last(), batch.timestamps.first())
-            {
+            if let (Some(&last_ts), Some(&first_new)) = (self.timestamps.last(), timestamps.first()) {
                 if first_new <= last_ts {
                     self.is_strictly_sorted = false;
                 }
             }
         }
-        if !batch_strictly_sorted {
+        if !slice_strictly_sorted {
             self.is_strictly_sorted = false;
         }
-        self.timestamps.extend_from_slice(&batch.timestamps);
-        for (col_id, col_data) in &batch.columns {
-            self.columns
-                .entry(*col_id)
-                .and_modify(|existing| append_col_ref(existing, col_data))
-                .or_insert_with(|| col_data.clone());
-        }
+        self.timestamps.extend_from_slice(timestamps);
+        append_col_ref(&mut self.data, data);
     }
 
-    fn append_row(&mut self, ts: Timestamp, batch: &DeviceBatch, row_idx: usize) {
+    fn append_point(&mut self, ts: Timestamp, src: &ColumnData, row_idx: usize) {
         if let Some(&last_ts) = self.timestamps.last() {
             if ts <= last_ts {
                 self.is_strictly_sorted = false;
             }
         }
         self.timestamps.push(ts);
-        for (col_id, col_data) in &batch.columns {
-            let entry = self
-                .columns
-                .entry(*col_id)
-                .or_insert_with(|| ColumnData::empty_of(col_data.data_type()));
-            push_col_value(entry, col_data, row_idx);
-        }
+        push_col_value(&mut self.data, src, row_idx);
     }
 
-    fn into_sorted_batch(mut self, device_id: DeviceId) -> Option<DeviceBatch> {
+    fn into_sorted(self) -> Option<(Vec<Timestamp>, ColumnData)> {
         if self.timestamps.is_empty() {
             return None;
         }
         if self.is_strictly_sorted {
-            let mut cols: Vec<(ColumnId, ColumnData)> = self.columns.into_iter().collect();
-            cols.sort_by_key(|(cid, _)| *cid);
-            return Some(DeviceBatch {
-                device_id,
-                timestamps: self.timestamps,
-                columns: cols,
-            });
+            return Some((self.timestamps, self.data));
         }
 
-        // Stable sort by timestamp, keeping the latest write on duplicate timestamps
         let n = self.timestamps.len();
         let mut order: Vec<usize> = (0..n).collect();
         order.sort_by_key(|&i| self.timestamps[i]);
 
-        // Deduplicate: keep last index for each identical timestamp
+        // Deduplicate: keep last write for identical timestamp
         let mut dedup_idx: Vec<usize> = Vec::with_capacity(n);
         for idx in order {
             if let Some(&prev_idx) = dedup_idx.last() {
@@ -97,20 +79,116 @@ impl ColumnTrack {
         }
 
         let timestamps: Vec<Timestamp> = dedup_idx.iter().map(|&i| self.timestamps[i]).collect();
-        let mut cols: Vec<(ColumnId, ColumnData)> = Vec::with_capacity(self.columns.len());
+        let data = gather_col(&self.data, &dedup_idx);
+        Some((timestamps, data))
+    }
+
+    fn query_range(
+        &self,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+        out: &mut BTreeMap<Timestamp, ColumnDataPoint>,
+    ) {
+        if self.is_strictly_sorted {
+            let lo = self.timestamps.partition_point(|&t| t < start_ts);
+            let hi = self.timestamps.partition_point(|&t| t <= end_ts);
+            for i in lo..hi {
+                out.insert(self.timestamps[i], extract_point(&self.data, i));
+            }
+        } else {
+            for (i, &ts) in self.timestamps.iter().enumerate() {
+                if ts >= start_ts && ts <= end_ts {
+                    out.insert(ts, extract_point(&self.data, i));
+                }
+            }
+        }
+    }
+}
+
+/// Columnar contiguous storage for a single device track (Seq or Unseq).
+/// Supports sparse columns and dynamically appended columns without ever padding missing values with 0.
+struct ColumnTrack {
+    columns: HashMap<ColumnId, ColumnSeries>,
+}
+
+impl ColumnTrack {
+    fn new() -> Self {
+        Self {
+            columns: HashMap::new(),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    fn append_whole_batch(&mut self, batch: &DeviceBatch, batch_strictly_sorted: bool) {
+        for (col_id, col_data) in &batch.columns {
+            if col_data.len() != batch.timestamps.len() {
+                continue;
+            }
+            self.columns
+                .entry(*col_id)
+                .and_modify(|series| {
+                    series.append_slice(&batch.timestamps, col_data, batch_strictly_sorted)
+                })
+                .or_insert_with(|| {
+                    ColumnSeries::from_batch(&batch.timestamps, col_data, batch_strictly_sorted)
+                });
+        }
+    }
+
+    fn append_row(&mut self, ts: Timestamp, batch: &DeviceBatch, row_idx: usize) {
+        for (col_id, col_data) in &batch.columns {
+            if row_idx >= col_data.len() {
+                continue;
+            }
+            let series = self.columns.entry(*col_id).or_insert_with(|| ColumnSeries {
+                timestamps: Vec::new(),
+                data: ColumnData::empty_of(col_data.data_type()),
+                is_strictly_sorted: true,
+            });
+            series.append_point(ts, col_data, row_idx);
+        }
+    }
+
+    fn purge_column(&mut self, col_id: ColumnId) {
+        self.columns.remove(&col_id);
+    }
+
+    /// Flushes this track into one or more `DeviceBatch`es, grouping columns that share identical
+    /// sorted timestamp vectors together (dense fast-path) while keeping sparse columns separate
+    /// with zero padding.
+    fn into_sorted_batches(mut self, device_id: DeviceId) -> Vec<DeviceBatch> {
+        if self.columns.is_empty() {
+            return Vec::new();
+        }
         let mut col_ids: Vec<ColumnId> = self.columns.keys().copied().collect();
         col_ids.sort_unstable();
+
+        let mut groups: Vec<(Vec<Timestamp>, Vec<(ColumnId, ColumnData)>)> = Vec::new();
         for cid in col_ids {
-            if let Some(col_data) = self.columns.remove(&cid) {
-                cols.push((cid, gather_col(&col_data, &dedup_idx)));
+            let Some(series) = self.columns.remove(&cid) else {
+                continue;
+            };
+            let Some((ts, data)) = series.into_sorted() else {
+                continue;
+            };
+            if let Some(group) = groups.iter_mut().find(|(gts, _)| *gts == ts) {
+                group.1.push((cid, data));
+            } else {
+                groups.push((ts, vec![(cid, data)]));
             }
         }
 
-        Some(DeviceBatch {
-            device_id,
-            timestamps,
-            columns: cols,
-        })
+        groups
+            .into_iter()
+            .map(|(timestamps, columns)| DeviceBatch {
+                device_id,
+                timestamps,
+                columns,
+            })
+            .collect()
     }
 
     fn query_range(
@@ -120,21 +198,8 @@ impl ColumnTrack {
         end_ts: Timestamp,
         out: &mut BTreeMap<Timestamp, ColumnDataPoint>,
     ) {
-        let Some(col_data) = self.columns.get(&col_id) else {
-            return;
-        };
-        if self.is_strictly_sorted {
-            let lo = self.timestamps.partition_point(|&t| t < start_ts);
-            let hi = self.timestamps.partition_point(|&t| t <= end_ts);
-            for i in lo..hi {
-                out.insert(self.timestamps[i], extract_point(col_data, i));
-            }
-        } else {
-            for (i, &ts) in self.timestamps.iter().enumerate() {
-                if ts >= start_ts && ts <= end_ts {
-                    out.insert(ts, extract_point(col_data, i));
-                }
-            }
+        if let Some(series) = self.columns.get(&col_id) {
+            series.query_range(start_ts, end_ts, out);
         }
     }
 }
@@ -204,7 +269,7 @@ impl ShardedMemTable {
 
     /// Inserts a `DeviceBatch`, routing rows into columnar Seq vs Unseq tracks and reserving memory.
     pub fn insert_batch(&self, batch: &DeviceBatch) -> Result<()> {
-        if batch.timestamps.is_empty() {
+        if batch.timestamps.is_empty() || batch.columns.is_empty() {
             return Ok(());
         }
         // Account for raw columnar bytes + ~25% Vec growth capacity overhead
@@ -284,6 +349,18 @@ impl ShardedMemTable {
         Ok(())
     }
 
+    /// Removes all buffered in-memory points and cached last value for `(device_id, col_id)`.
+    /// Used when replacing a column's data type (`replace_type=true`).
+    pub fn purge_column(&self, device_id: DeviceId, col_id: ColumnId) {
+        let idx = self.shard_idx(device_id);
+        let mut shard = self.shards[idx].lock().unwrap();
+        shard.last_values.remove(&(device_id, col_id));
+        if let Some(dev) = shard.devices.get_mut(&device_id) {
+            dev.seq.purge_column(col_id);
+            dev.unseq.purge_column(col_id);
+        }
+    }
+
     pub fn get_last_value(&self, device_id: DeviceId, col_id: ColumnId) -> Option<(Timestamp, f64)> {
         let idx = self.shard_idx(device_id);
         let shard = self.shards[idx].lock().unwrap();
@@ -355,15 +432,11 @@ impl ShardedMemTable {
             for (&device_id, dev) in shard.devices.iter_mut() {
                 if !dev.seq.is_empty() {
                     let track = std::mem::replace(&mut dev.seq, ColumnTrack::new());
-                    if let Some(batch) = track.into_sorted_batch(device_id) {
-                        seq_batches.push(batch);
-                    }
+                    seq_batches.extend(track.into_sorted_batches(device_id));
                 }
                 if !dev.unseq.is_empty() {
                     let track = std::mem::replace(&mut dev.unseq, ColumnTrack::new());
-                    if let Some(batch) = track.into_sorted_batch(device_id) {
-                        unseq_batches.push(batch);
-                    }
+                    unseq_batches.extend(track.into_sorted_batches(device_id));
                 }
             }
             shard.reservations.clear();

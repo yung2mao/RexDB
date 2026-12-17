@@ -6,8 +6,8 @@ use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rexdb_common::{
-    ColumnId, ColumnSchema, DeviceId, GlobalMemoryPool, MemoryPoolConfig, Result, RexError,
-    TableId, Timestamp, WatermarkLevel,
+    ColumnId, ColumnSchema, DataType, DeviceId, GlobalMemoryPool, MemoryPoolConfig, Result,
+    RexError, TableId, Timestamp, WatermarkLevel,
 };
 use rexdb_file::format::{align_bucket, merge_rollup_buckets};
 use rexdb_file::{
@@ -128,14 +128,43 @@ impl RexEngine {
             ttl_policy: Mutex::new(ttl_policy),
         };
 
-        // Memory-bounded WAL replay: never exceeds `--max-memory` during crash recovery
+        // Memory-bounded WAL replay: never exceeds `--max-memory` during crash recovery,
+        // and filters out any columns whose type was altered via `replace_column_type` before crash.
         for rec in wal_records {
+            let filtered_cols: Vec<(ColumnId, ColumnData)> = {
+                let cat = engine.catalog.lock().unwrap();
+                if let Some(dev) = cat.get_device_by_id(rec.batch.device_id) {
+                    if let Some(tpl) = cat.get_template(dev.template_id) {
+                        rec.batch
+                            .columns
+                            .into_iter()
+                            .filter(|(cid, cd)| {
+                                tpl.column_by_id(*cid)
+                                    .map(|cs| cs.data_type == cd.data_type())
+                                    .unwrap_or(false)
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    }
+                } else {
+                    rec.batch.columns
+                }
+            };
+            if filtered_cols.is_empty() {
+                continue;
+            }
+            let batch = DeviceBatch {
+                device_id: rec.batch.device_id,
+                timestamps: rec.batch.timestamps,
+                columns: filtered_cols,
+            };
             if engine.memtable.should_flush() {
                 engine.flush_with_wal_seq(rec.seq_no.saturating_sub(1))?;
             }
-            if engine.memtable.insert_batch(&rec.batch).is_err() {
+            if engine.memtable.insert_batch(&batch).is_err() {
                 engine.flush_with_wal_seq(rec.seq_no.saturating_sub(1))?;
-                engine.memtable.insert_batch(&rec.batch)?;
+                engine.memtable.insert_batch(&batch)?;
             }
         }
 
@@ -158,7 +187,15 @@ impl RexEngine {
         self.config.tz_offset_ms
     }
 
+    pub fn device_exists(&self, device_path: &str) -> bool {
+        self.catalog.lock().unwrap().get_device(device_path).is_some()
+    }
+
     pub fn resolve_column_id(&self, device_path: &str, col_name: &str) -> Result<ColumnId> {
+        Ok(self.resolve_column_schema(device_path, col_name)?.id)
+    }
+
+    pub fn resolve_column_schema(&self, device_path: &str, col_name: &str) -> Result<ColumnSchema> {
         let cat = self.catalog.lock().unwrap();
         let dev = cat
             .get_device(device_path)
@@ -169,7 +206,119 @@ impl RexEngine {
         let col = tpl
             .column_by_name(col_name)
             .ok_or_else(|| RexError::SchemaMismatch(format!("Column '{col_name}' not found")))?;
-        Ok(col.id)
+        Ok(col.clone())
+    }
+
+    /// Dynamically appends new columns to the template bound to `device_path` (persisted in `schema.wal`).
+    pub fn add_columns(
+        &self,
+        device_path: &str,
+        new_columns: &[(String, DataType)],
+    ) -> Result<Vec<ColumnSchema>> {
+        let mut cat = self.catalog.lock().unwrap();
+        let tpl_id = cat
+            .get_device(device_path)
+            .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?
+            .template_id;
+        cat.add_columns_to_template(tpl_id, new_columns)
+    }
+
+    /// Replaces an existing column's data type:
+    /// 1. Purges all in-memory buffered points & `LastValueCache` for `(device_id, col_id)`.
+    /// 2. Flushes remaining MemTable data & rotates obsolete WAL segments so old-type WAL entries cannot resurrect.
+    /// 3. Rewrites any active `.rxf` file containing `(device_id, col_id)` to physically strip the old-type values.
+    /// 4. Persists the updated `DataType` in `SchemaCatalog` (`schema.wal`).
+    pub fn replace_column_type(
+        &self,
+        device_path: &str,
+        col_name: &str,
+        new_type: DataType,
+    ) -> Result<ColumnSchema> {
+        let (device_id, template_id, col_id, old_type) = {
+            let cat = self.catalog.lock().unwrap();
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            let tpl = cat
+                .get_template(dev.template_id)
+                .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+            let col = tpl
+                .column_by_name(col_name)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Column '{col_name}' not found")))?;
+            (dev.device_id, dev.template_id, col.id, col.data_type)
+        };
+
+        if old_type == new_type {
+            return Ok(ColumnSchema::new(col_id, col_name, new_type));
+        }
+
+        // 1. Purge old-type column from MemTable & LastValueCache
+        self.memtable.purge_column(device_id, col_id);
+        // 2. Flush other pending writes & purge obsolete WAL segments
+        self.flush()?;
+
+        // 3. Rewrite only those active `.rxf` files that actually contain `(device_id, col_id)`
+        {
+            let _cguard = self.compaction_lock.lock().unwrap();
+            let files_snapshot: Vec<FileMeta> = self
+                .manifest
+                .lock()
+                .unwrap()
+                .state
+                .files
+                .values()
+                .cloned()
+                .collect();
+            let tombstones_snapshot = self.tombstones.lock().unwrap().all().to_vec();
+
+            for f in files_snapshot {
+                let full_path = self.rxf_root.join(&f.rel_path);
+                let has_col = {
+                    let reader = RxfReader::open(&full_path)?;
+                    reader
+                        .device_columns()
+                        .into_iter()
+                        .any(|(d, c, _)| d == device_id && c == col_id)
+                };
+                if !has_col {
+                    continue;
+                }
+                let task = CompactionTask {
+                    partition_id: f.partition_id,
+                    is_cross_space: false,
+                    input_files: vec![f.clone()],
+                };
+                let new_file_id = self.manifest.lock().unwrap().allocate_file_id();
+                let (new_meta_opt, _dropped, _) = execute_compaction_task(
+                    &self.rxf_root,
+                    &task,
+                    new_file_id,
+                    self.config.rxf_options.clone(),
+                    &self.memory_pool,
+                    |d, c, ts| {
+                        if d == device_id && c == col_id {
+                            return false;
+                        }
+                        !tombstones_snapshot.iter().any(|t| t.matches_point(d, c, ts))
+                    },
+                )?;
+                let mut edits = Vec::new();
+                if let Some(meta) = new_meta_opt {
+                    edits.push(VersionEdit::AddFile(meta));
+                }
+                edits.push(VersionEdit::RemoveFile(f.file_id));
+                self.manifest.lock().unwrap().commit_edits(edits)?;
+                let _ = fs::remove_file(full_path);
+            }
+        }
+
+        // 4. Persist schema type change in schema.wal
+        self.catalog
+            .lock()
+            .unwrap()
+            .alter_column_type(template_id, col_id, new_type)?;
+
+        Ok(ColumnSchema::new(col_id, col_name, new_type))
     }
 
     pub fn set_disk_mode(&self, mode: DiskMode) {
@@ -317,6 +466,33 @@ impl RexEngine {
             let dev = cat
                 .get_device(device_path)
                 .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            let tpl = cat
+                .get_template(dev.template_id)
+                .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+            for (col_id, col_data) in &columns {
+                if col_data.len() != timestamps.len() {
+                    return Err(RexError::InvalidArgument(format!(
+                        "Column id {col_id} length {} does not match timestamps length {}",
+                        col_data.len(),
+                        timestamps.len()
+                    )));
+                }
+                let col_schema = tpl.column_by_id(*col_id).ok_or_else(|| {
+                    RexError::SchemaMismatch(format!(
+                        "Column id {col_id} not registered in template '{}' for device '{device_path}'",
+                        tpl.name
+                    ))
+                })?;
+                if col_data.data_type() != col_schema.data_type {
+                    return Err(RexError::SchemaMismatch(format!(
+                        "Type mismatch for column '{}' (id {}): expected {:?}, got {:?}",
+                        col_schema.name,
+                        col_id,
+                        col_schema.data_type,
+                        col_data.data_type()
+                    )));
+                }
+            }
             (dev.device_id, dev.table_id)
         };
 
@@ -851,6 +1027,9 @@ impl RexEngine {
             if let Ok((ts_vec, col_data)) =
                 reader.read_device_range(device_id, col_id, eff_start, end_ts)
             {
+                if col_data.data_type() != col_dt {
+                    continue;
+                }
                 for (i, ts) in ts_vec.into_iter().enumerate() {
                     let pt = match &col_data {
                         ColumnData::Bool(v) => ColumnDataPoint::Bool(v[i]),
@@ -879,14 +1058,31 @@ impl RexEngine {
             if tombstones.is_deleted(device_id, col_id, ts) {
                 continue;
             }
-            out_ts.push(ts);
             match (&mut out_col, pt) {
-                (ColumnData::Bool(v), ColumnDataPoint::Bool(x)) => v.push(x),
-                (ColumnData::Int32(v), ColumnDataPoint::Int32(x)) => v.push(x),
-                (ColumnData::Int64(v), ColumnDataPoint::Int64(x)) => v.push(x),
-                (ColumnData::Float32(v), ColumnDataPoint::Float32(x)) => v.push(x),
-                (ColumnData::Float64(v), ColumnDataPoint::Float64(x)) => v.push(x),
-                (ColumnData::String(v), ColumnDataPoint::String(x)) => v.push(x),
+                (ColumnData::Bool(v), ColumnDataPoint::Bool(x)) => {
+                    out_ts.push(ts);
+                    v.push(x);
+                }
+                (ColumnData::Int32(v), ColumnDataPoint::Int32(x)) => {
+                    out_ts.push(ts);
+                    v.push(x);
+                }
+                (ColumnData::Int64(v), ColumnDataPoint::Int64(x)) => {
+                    out_ts.push(ts);
+                    v.push(x);
+                }
+                (ColumnData::Float32(v), ColumnDataPoint::Float32(x)) => {
+                    out_ts.push(ts);
+                    v.push(x);
+                }
+                (ColumnData::Float64(v), ColumnDataPoint::Float64(x)) => {
+                    out_ts.push(ts);
+                    v.push(x);
+                }
+                (ColumnData::String(v), ColumnDataPoint::String(x)) => {
+                    out_ts.push(ts);
+                    v.push(x);
+                }
                 _ => {}
             }
         }
@@ -1931,5 +2127,108 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&tiny_dir);
+    }
+
+    #[test]
+    fn test_storage_sparse_no_zero_padding_strict_types_and_replace_column_type() {
+        let dir = std::env::temp_dir().join("rexdb_storage_write_rules");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+        let dev = "root.test01.`rt@1`";
+
+        {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("edge", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, dev).unwrap();
+
+            // Strict type check rejects mismatched ColumnData before WAL/MemTable
+            let err = engine
+                .write_batch(
+                    dev,
+                    vec![base_ts],
+                    vec![(0, ColumnData::String(vec!["bad".into()]))],
+                )
+                .unwrap_err();
+            assert!(matches!(err, RexError::SchemaMismatch(_)));
+
+            // Sparse writes: col 0 at t0, t1; col 1 at t1, t2 (ZERO 0-padding!)
+            engine
+                .write_batch(dev, vec![base_ts], vec![(0, ColumnData::Float64(vec![1.5]))])
+                .unwrap();
+            engine
+                .write_batch(
+                    dev,
+                    vec![base_ts + 1_000],
+                    vec![
+                        (0, ColumnData::Float64(vec![2.5])),
+                        (1, ColumnData::Float64(vec![10.0])),
+                    ],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            engine
+                .write_batch(
+                    dev,
+                    vec![base_ts + 2_000],
+                    vec![(1, ColumnData::Float64(vec![20.0]))],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            engine.compact().unwrap();
+
+            let (ts0, col0) = engine.query_range(dev, 0, base_ts, base_ts + 5_000).unwrap();
+            assert_eq!(ts0, vec![base_ts, base_ts + 1_000]);
+            assert_eq!(col0, ColumnData::Float64(vec![1.5, 2.5]));
+
+            let (ts1, col1) = engine.query_range(dev, 1, base_ts, base_ts + 5_000).unwrap();
+            assert_eq!(ts1, vec![base_ts + 1_000, base_ts + 2_000]);
+            assert_eq!(col1, ColumnData::Float64(vec![10.0, 20.0]));
+
+            // Dynamic column append
+            let added = engine
+                .add_columns(dev, &[("msg".into(), DataType::String)])
+                .unwrap();
+            assert_eq!(added.len(), 1);
+            assert_eq!(added[0].id, 2);
+            engine
+                .write_batch(
+                    dev,
+                    vec![base_ts + 3_000],
+                    vec![(2, ColumnData::String(vec!["hello".into()]))],
+                )
+                .unwrap();
+
+            // Replace col 0 type Float64 -> String: strips old Float64 from .rxf & MemTable
+            engine
+                .replace_column_type(dev, "power_kw", DataType::String)
+                .unwrap();
+            engine
+                .write_batch(
+                    dev,
+                    vec![base_ts + 4_000],
+                    vec![(0, ColumnData::String(vec!["str_val".into()]))],
+                )
+                .unwrap();
+        }
+
+        // Reopen and verify all changes persisted cleanly across restart
+        let reopened = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        assert_eq!(
+            reopened.resolve_column_schema(dev, "power_kw").unwrap().data_type,
+            DataType::String
+        );
+        let (ts0, col0) = reopened.query_range(dev, 0, base_ts, base_ts + 10_000).unwrap();
+        assert_eq!(ts0, vec![base_ts + 4_000]);
+        assert_eq!(col0, ColumnData::String(vec!["str_val".into()]));
+
+        let (ts1, col1) = reopened.query_range(dev, 1, base_ts, base_ts + 10_000).unwrap();
+        assert_eq!(ts1, vec![base_ts + 1_000, base_ts + 2_000]);
+        assert_eq!(col1, ColumnData::Float64(vec![10.0, 20.0]));
+
+        let (ts2, col2) = reopened.query_range(dev, 2, base_ts, base_ts + 10_000).unwrap();
+        assert_eq!(ts2, vec![base_ts + 3_000]);
+        assert_eq!(col2, ColumnData::String(vec!["hello".into()]));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
