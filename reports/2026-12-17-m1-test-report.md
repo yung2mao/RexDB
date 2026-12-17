@@ -1,0 +1,291 @@
+# RexDB M1 测试报告 — 2026-12-17
+
+## 1. 结论
+
+- `cargo test --workspace`：10 个测试，**9 通过，1 失败**。
+- 失败用例：`rexdb-file` 的 `reader::tests::test_rxf_roundtrip_and_rollups`。
+- 失败断言：`crates/rexdb-file/src/reader.rs:382`，`assert!(stats.compression_ratio() > 5.0)`，实测 **2.27x**。
+- `cargo run --release -p rexdb-file --example energy_bench`：正常完成，纯数据压缩比 8.36x，整文件压缩比 3.33x。
+- 待查问题：压缩比为何偏低（见第 5 节）。**本轮未改动任何代码。**
+
+## 2. 环境
+
+| 项目 | 值 |
+|---|---|
+| 操作系统 | Windows 11 Home China 10.0.26300 |
+| rustc | 1.100.1 (20ddd0171 2026-11-25) |
+| cargo | 1.100.1 (3acc79c0c 2026-11-05) |
+| 工具链 | stable-x86_64-pc-windows-msvc |
+| C++ 链接器 | MSVC 14.44.35207（`D:\software\VSBuildTools`） |
+| Windows SDK | 10.0.26100.0 |
+| CARGO_HOME / RUSTUP_HOME | `D:\software\cargo` / `D:\software\rustup` |
+
+本次运行是仓库首次构建：新生成了 `Cargo.lock`（锁定 13 个包）和 `target/`。
+
+## 3. 复现步骤
+
+```powershell
+cd D:\work_projects\all\RexDB
+cargo test --workspace
+cargo run --release -p rexdb-file --example energy_bench
+```
+
+单独跑失败用例并看完整输出：
+
+```powershell
+cargo test -p rexdb-file --lib -- --nocapture
+```
+
+## 4. 原始输出
+
+### 4.1 `cargo test --workspace`
+
+```text
+running 1 test
+test memory::tests::test_hard_memory_budget_and_raii ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 8 tests
+test alp::tests::test_alp_edge_cases_bit_exact ... ok
+test bitpack::tests::test_zigzag ... ok
+test boolean::tests::test_boolean_rle_roundtrip ... ok
+test bitpack::tests::test_bitpack_roundtrip_all_widths ... ok
+test integer::tests::test_for_i64_roundtrip ... ok
+test alp::tests::test_alp_energy_sensor_floats ... ok
+test timestamp::tests::test_regular_and_jittered_timestamps ... ok
+test dictionary::tests::test_dict_strings_roundtrip ... ok
+
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+running 1 test
+test reader::tests::test_rxf_roundtrip_and_rollups ... FAILED
+
+failures:
+
+---- reader::tests::test_rxf_roundtrip_and_rollups stdout ----
+
+thread 'reader::tests::test_rxf_roundtrip_and_rollups' (67864) panicked at crates\rexdb-file\src\reader.rs:382:9:
+assertion failed: stats.compression_ratio() > 5.0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+
+failures:
+    reader::tests::test_rxf_roundtrip_and_rollups
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+
+error: test failed, to rerun pass `-p rexdb-file --lib`
+```
+
+失败断言之后的读回、LAST 查询、范围查询和四级 Rollup 断言都没有执行到，**这些路径的正确性目前尚未被验证**。
+
+### 4.2 `cargo run --release -p rexdb-file --example energy_bench`
+
+```text
+=== RexDB M1 Energy Benchmark ===
+Dataset: 50 PV inverters x 17280 rows (24h @ 5s) x 6 columns = 5184000 data points
+
+--- Write & Compression Results ---
+Write time:           556.94 ms (9308045 points/sec)
+Raw binary size:      44.50 MB
+Total .rxf file size: 13.38 MB (Data: 5.32 MB | Rollup 1m+15m: 8.04 MB | Index: 14.28 KB)
+Compression ratio:    3.33x total (Data-only: 8.36x)
+
+--- Query Results (File open + index load: 4.68 ms) ---
+Zero-decode LAST(total_kwh): 0.001 ms -> ts=1765900795000, val=15381.910 kWh
+All 50 devices 24h 1m  rollup: 10.67 ms (72000 buckets)
+All 50 devices 24h 5m  rollup: 10.83 ms (14400 buckets)
+All 50 devices 24h 15m rollup: 0.79 ms (4800 buckets)
+All 50 devices 24h 1h  rollup: 0.82 ms (1200 buckets)
+```
+
+### 4.3 编译警告
+
+```text
+warning: unused workspace dependency `bytes`        --> Cargo.toml:17:1
+warning: unused workspace dependency `rexdb-file`   --> Cargo.toml:23:1
+warning: unused field `authors` in `workspace.package` --> Cargo.toml:13:1
+warning: unused import: `DataType`                  --> crates\rexdb-file\src\writer.rs:6:30
+```
+
+## 5. 失败分析
+
+### 5.1 失败用例的数据集构成
+
+用与测试完全相同的数据（1440 行，2 个 Float64 列 + 1 个 String 列，`RxfWriteOptions::default()`）单独写入一个文件，得到的字节构成：
+
+| 区域 | 字节 | 占整文件 |
+|---|---|---|
+| 原始二进制 `raw_binary_bytes` | 50,400 | — |
+| 数据区 `data_region_bytes` | 12,607 | 56.8% |
+| Rollup 区 `rollup_region_bytes` | 9,238 | 41.6% |
+| 索引区 `index_region_bytes` | 258 | 1.2% |
+| 整文件 `total_file_bytes` | 22,183 | 100% |
+
+- `compression_ratio()` = 50,400 / 22,183 = **2.27x**（整文件）
+- `data_only_compression_ratio()` = 50,400 / 12,607 = **4.00x**（仅数据区）
+
+### 5.2 两个叠加因素
+
+**因素 A：`compression_ratio()` 的分母包含 Rollup 区。**
+
+- 定义在 `crates/rexdb-file/src/writer.rs:59`：`raw_binary_bytes / total_file_bytes`。
+- `total_file_bytes` 包含数据区、Rollup 区、索引区和文件头尾。
+- `RollupBucket::BYTE_SIZE = 72`（`crates/rexdb-file/src/format.rs:268`）。本数据集有 2 个数值列，每列 120 个 1m 桶 + 8 个 15m 桶，共 256 个桶，原始 18,432 字节，LZ4 压缩后约 9 KB。
+- 小数据集上 Rollup 区与数据区体量相当，把整文件压缩比拉低。
+
+**因素 B：即使只算数据区，也只有 4.00x，同样低于 5.0。**
+
+把断言改成 `data_only_compression_ratio()` 不能修复。数据区偏低的原因**尚未定位**，可能的 direction：
+
+1. `power` 列是锯齿波形（`(10000 + i % 500) / 100.0`），对 ALP 不友好，例外值比例可能偏高。可对比 `energy` 列（线性递增，步长 0.125）的编码后大小。
+2. `RxfWriteOptions::default()` 的 `page_align_interval_ms = Some(900_000)`（15 分钟对齐），1440 行 × 5 秒 = 120 分钟，被切成 8 页，每页 180 行。每个页头 16 字节 + `PageStatistics` 64 字节，时间列 8 页 + 值列 3 × 8 = 24 页，共 32 个页头 = 2,560 字节，约占数据区 20%。
+3. 时间戳列、String 字典列各自的编码后大小未单独测量。
+
+### 5.3 bench 数据的同类现象
+
+大数据集上因素 A 同样存在：Rollup 区 8.04 MB **大于**数据区 5.32 MB，整文件压缩比 3.33x，而纯数据 8.36x。
+
+- 架构文档第 11.2 节写“单日 1m 压缩后约 10~20KB/测点”。
+- 实测 8.04 MB / (50 设备 × 4 数值列 = 200 个测点) ≈ **41KB/测点**（含 15m），高于文档预期 2~4 倍。
+
+### 5.4 建议给排查者的验证切入点
+
+| 序号 | 问题 | 位置 |
+|---|---|---|
+| 1 | `power` 列 ALP 编码后的字节数与例外值个数 | `crates/rexdb-encoding/src/alp.rs` |
+| 2 | 每个页的 `payload_len`，确认 8 个小页的头部开销占比 | `writer.rs:273` `write_page`，`reader.rs:211` `read_raw_pages` |
+| 3 | Rollup 桶 72 字节布局能否压缩（定长结构 + LZ4 效果有限） | `format.rs:255` `RollupBucket` |
+| 4 | `compression_ratio()` 是否应排除 Rollup 区 | `writer.rs:59` |
+| 5 | 测试阈值 5.0 对 1440 行的小数据集是否合理 | `reader.rs:382` |
+
+## 6. 对照架构文档 M1 的完成情况
+
+M1 范围（`docs/ARCHITECTURE.md` 第 13 节）：完成 `rexdb-common`、`rexdb-encoding`、`rexdb-file`（含时间对齐切页与 `RollupRegion`），用真实能源数据集压测压缩比（目标 6x~20x）。
+
+| 项目 | 状态 | 依据 |
+|---|---|---|
+| 三个 crate 骨架 | 已完成 | 共 2,908 行（含 example） |
+| 编码：BitPack、ALP、Boolean RLE、FOR、字典、时间戳 | 已完成，有往返测试 | `rexdb-encoding` 8 个测试全通过 |
+| 编码：Chimp128、FSST | 未开始 | 第 12 节列出，`rexdb-encoding/src` 下无对应文件 |
+| `.rxf` 读写 + CRC + 原子写入 | 已写，读回路径未被测试覆盖 | 唯一的读回测试在写入断言处中断 |
+| 时间对齐切页 | 已实现 | `writer.rs:246` `compute_page_ranges` |
+| `RollupRegion`（1m + 15m 存储，5m / 1h 归并推导） | 已实现 | `writer.rs:214`、`reader.rs:92` |
+| FST 索引、XorFilter、Arrow 桥接 | 未开始 | 第 12 节列出，`rexdb-file/src` 下无对应文件 |
+| 压缩比压测 | 有 bench，未达标 | 纯数据 8.36x 在 6x~20x 内；整文件 3.33x |
+
+bench 指标与文档第 1.2 节目标对照：
+
+| 指标 | 实测 | 目标 |
+|---|---|---|
+| 写入吞吐 | 930 万点/秒 | ≥ 50 万~100 万点/秒 |
+| 纯数据压缩比 | 8.36x | 6x~12x（LZ4） |
+| 整文件压缩比 | 3.33x | — |
+| 最新点查询 | 0.001 ms | 亚毫秒 |
+| 50 设备 24h Rollup | 1m 10.67 ms，15m 0.79 ms | 毫秒级 |
+
+## 7. 读代码时注意到的其他问题（未验证，未修改）
+
+以下两项是阅读代码得出的判断，没有写测试复现：
+
+1. **同一设备分多次 `write_device_batch` 时，前一批的元数据会被覆盖。**
+   - `writer.rs:227` `rollups_pending.push` 与 `writer.rs:202` `self.chunks.push` 都是追加。
+   - 读回时 `reader.rs:304` `chunk_map.insert` 和 `reader.rs:332` `rollup_map.insert` 以 `(device, col[, gran])` 为键，后插入的覆盖先插入的。
+   - 结果：只有最后一批的数据页和 Rollup 可被索引到，前几批的成为不可达数据。
+   - 当前隐含约束是“每个设备每个文件只写一批”，`energy_bench` 正好满足，所以没有触发。
+2. **`device_count` 按调用次数累加**（`writer.rs:147`），不是按设备去重，同一设备写多批会重复计数。
+
+## 8. 工作流记录
+
+| 时间 | 操作 | 结果 |
+|---|---|---|
+| 2026-12-17 09:20 | 安装 MSVC Build Tools（C++ 工作负载，静默安装）到 `D:\software\VSBuildTools` | 退出码 0，3.35 GB |
+| 2026-12-17 09:20 | rustup-init 安装 stable-msvc 到 `D:\software\cargo`、`D:\software\rustup` | rustc 1.100.1 |
+| 2026-12-17 09:31 | hello-world 编译运行验证 | 2.94 s 编译，运行正常 |
+| 2026-12-17 | 仓库首次构建，`cargo test --workspace` | 9 通过 / 1 失败 |
+| 2026-12-17 | `cargo run --release --example energy_bench` | 完成，数据区 8.36x，整文件 3.33x |
+| 2026-12-17 | 临时 example 复现失败用例的字节构成（用后已删除） | 整文件 2.27x，数据区 4.00x，Rollup 占 41.6% |
+| 2026-12-17 | 输出本报告 | 未改动代码 |
+| | **待办：定位压缩比偏低原因** | 未开始 |
+
+## 9. 环境说明
+
+- 依赖从 crates.io 直接下载成功，未配置镜像。
+- 用户级环境变量 `RUSTUP_DIST_SERVER=https://rsproxy.cn`、`RUSTUP_UPDATE_ROOT=https://rsproxy.cn/rustup` 已设置（安装时官方源连接超时过一次）。只影响 rustup 下载工具链，不影响 cargo 拉 crate。
+- 安装器与临时文件在 `%TEMP%\rexdb-setup`，可删除。
+
+---
+
+## 10. 复测记录（2026-12-17 10:00 代码修改后）
+
+### 10.1 结果
+
+| 命令 | 结果 |
+|---|---|
+| `cargo test --workspace` | **11 个测试全部通过**（新增 `reader::tests::test_multi_batch_same_device`） |
+| `cargo run --release -p rexdb-file --example energy_bench` | 正常完成 |
+
+编译警告已全部消除（4 条 → 0 条）。
+
+bench 前后对比：
+
+| 指标 | 修改前 | 修改后 | 架构文档目标 |
+|---|---|---|---|
+| 写入吞吐 | 930 万点/秒 | 2,283 万点/秒 | ≥ 50 万~100 万点/秒 |
+| 数据区 | 5.32 MB | 2.31 MB | — |
+| Rollup 区 | 8.04 MB | 1.48 MB | 约 10~20KB/测点（实测约 7.4KB） |
+| 整文件 | 13.38 MB | 3.80 MB | — |
+| 纯数据压缩比 | 8.36x | 19.29x | 6x~12x（LZ4） |
+| 整文件压缩比 | 3.33x | 11.72x | — |
+| 文件打开 + 索引加载 | 4.68 ms | 8.45 ms | — |
+| 50 设备 24h 1m Rollup | 10.67 ms | 11.34 ms | 毫秒级 |
+| 50 设备 24h 15m Rollup | 0.79 ms | 0.52 ms | 毫秒级 |
+
+### 10.2 本轮代码改动
+
+修改的文件：`Cargo.toml`、`crates/rexdb-file/src/format.rs`、`writer.rs`、`reader.rs`（均在 10:00~10:01）。`rexdb-encoding` 和 `rexdb-common` 未改动。
+
+| 改动 | 位置 |
+|---|---|
+| Rollup 桶改为列式编码（时间戳 DoD + 计数 FOR + 浮点 ALP），替代 72 字节定长结构 | `format.rs:375` `encode_rollup_buckets_columnar`、`format.rs:437` decode |
+| `chunk_map` / `rollup_map` 的值类型改为 `Vec`，支持同一设备多批写入 | `reader.rs:27`、`reader.rs:28` |
+| `device_count` 改用 `HashSet` 去重 | `writer.rs:149`、`writer.rs:371` |
+| **`min_aligned_page_rows` 默认值 128 → 1024** | `writer.rs:41` |
+| 测试断言调整：新增 `data_only_compression_ratio() > 5.0`；整文件阈值 **5.0 → 4.0** | `reader.rs:398`、`reader.rs:403` |
+| 清理未使用的依赖和字段 | `Cargo.toml`、`writer.rs:6` |
+
+第 7 节的两个问题（多批写入覆盖、`device_count` 重复计数）均已修复，并由新测试 `test_multi_batch_same_device` 覆盖。
+
+### 10.3 需要注意：数据区压缩比的提升来源
+
+用测试数据集（1440 行）分别在新旧 `min_aligned_page_rows` 下测量：
+
+| 配置 | 数据区 | Rollup 区 | 整文件 | 纯数据比 | 整文件比 |
+|---|---|---|---|---|---|
+| 新默认（1024） | 6,762 | 2,212 | 9,321 | **7.45x** | **5.41x** |
+| 旧默认（128） | 12,607 | 2,212 | 15,157 | 4.00x | 3.33x |
+
+结论：
+
+1. **数据区从 4.00x 提升到 7.45x，完全来自页变大，不是编码改进。** 旧默认下数据区字节数与修改前完全相同（12,607），说明值编码路径没有变化。
+2. **如果保持旧的 128，测试仍会失败**（数据区 4.00x、整文件 3.33x，两条断言都不过）。
+3. 整文件阈值从 5.0 降到 4.0 不是必需的：新默认下实测 5.41x，原阈值 5.0 也能通过。
+
+对 bench 数据集（17,280 行/设备）的影响，按代码推算：
+
+| | 旧默认（128） | 新默认（1024） |
+|---|---|---|
+| 每页行数 | 180 行（15 分钟） | 约 1,080 行（3 小时） |
+| 每列页数 | 96 | 16 |
+| 页头总开销 | 约 2.69 MB | 约 0.43 MB |
+| 页内 payload | 约 2.63 MB | 约 1.87 MB |
+
+### 10.4 遗留的设计取舍（未处理）
+
+`min_aligned_page_rows = 1024` 使时间对齐切页在 5 秒采样下实际上不再按 15 分钟切页：
+
+- 页边界仍落在 15 分钟对齐线上，但每页至少累积 1,024 行之后才会切，5 秒采样下每页约 3 小时。
+- 架构文档第 11.2 节第 2 点的设计意图是按 15 分钟切页，让回退查询最大化复用 `PageStatistics` 剪枝。现在一次 15 分钟范围查询需要解码约 3 小时的页。
+- 采样间隔越短，偏差越大（1 秒采样下每页约 17 分钟，1 分钟采样下约 17 小时）。
+
+这是压缩比与页级剪枝粒度之间的取舍，需要决定：保持现状、改回 128、或改为按时间跨度（而非行数）限制页大小。

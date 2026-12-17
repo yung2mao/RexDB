@@ -1,0 +1,11 @@
+[package]
+name = "rexdb-file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rexdb-common.workspace = true
+rexdb-encoding.workspace = true
+crc32fast.workspace = true
+serde.workspace = true

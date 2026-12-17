@@ -1,0 +1,9 @@
+[package]
+name = "rexdb-encoding"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+rexdb-common.workspace = true
+lz4_flex.workspace = true
