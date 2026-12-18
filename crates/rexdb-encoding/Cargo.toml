@@ -3,6 +3,7 @@ name = "rexdb-encoding"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 rexdb-common.workspace = true
