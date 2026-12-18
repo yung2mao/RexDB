@@ -625,6 +625,116 @@ def check_mixed_aggregation() -> None:
     )
 
 
+# --- 7. server per-thread sampling (fake /proc thread stats) ------------------
+def check_thread_sampling() -> None:
+    saved = (runner.read_pid_thread_stats, runner.read_proc_comm, runner.read_pid_stat_ticks,
+             runner.read_stat_core_ticks, runner.time)
+    fake_time = FakeTime(2000.0)
+    try:
+        # Two snapshots: t=1 baseline, t=2 deltas per thread.
+        thread_snapshots = {
+            1: [(100, "rexdb-server", 1000), (200, "rexdb-flusher", 2000),
+                (301, "rexdb-http-work", 3000), (302, "rexdb-http-work", 3000)],
+            2: [(100, "rexdb-server", 1010), (200, "rexdb-flusher", 2040),
+                (301, "rexdb-http-work", 3060), (302, "rexdb-http-work", 3030)],
+        }
+        state = {"t": 1}
+
+        def fake_thread_stats(pid):
+            return thread_snapshots[state["t"]]
+
+        def fake_proc_comm(pid):
+            return "rexdb-server"
+
+        def fake_pid_ticks(pid):
+            return 5000
+
+        def fake_cores():
+            return {1: (100, 200)}
+
+        runner.read_pid_thread_stats = fake_thread_stats
+        runner.read_proc_comm = fake_proc_comm
+        runner.read_pid_stat_ticks = fake_pid_ticks
+        runner.read_stat_core_ticks = fake_cores
+        runner.time = fake_time
+        sampler = runner.ServerCpuSampler(100, [1], clk_tck=100)  # tid 100 = main thread
+        check("threads: proc_name from comm", sampler.proc_name == "rexdb-server")
+        sampler._sample_once()  # baseline
+        state["t"] = 2
+        fake_time.advance(1.0)
+        sampler._sample_once()  # emits per-thread rates: main 10%, flusher 40%, http 60+30
+        s = sampler.samples[0]
+        rows = {r["tid"]: r for r in s["threads"]}
+        check("threads: per-tid pcts in sample", rows[200]["pct"] == 40.0 and rows[301]["pct"] == 60.0 and rows[302]["pct"] == 30.0 and rows[100]["pct"] == 10.0, str(s["threads"]))
+        check("threads: is_main flag", rows[100]["is_main"] is True and rows[200]["is_main"] is False)
+        agg = sampler.stop()["threads"]
+        check(
+            "threads: by_name group totals",
+            agg["by_name"]["rexdb-flusher"] == {"count": 1, "avg_pct": 40.0, "max_pct": 40.0}
+            and agg["by_name"]["rexdb-http-work"] == {"count": 2, "avg_pct": 90.0, "max_pct": 90.0},
+            str(agg["by_name"]),
+        )
+        check(
+            "threads: unnamed listed individually",
+            agg["unnamed"] == [{"tid": 100, "is_main": True, "avg_pct": 10.0, "max_pct": 10.0}],
+            str(agg["unnamed"]),
+        )
+        check("threads: sample_count", agg["sample_count"] == 1)
+        check("threads: note mentions 15-char truncation + unnamed caveat", "15 字符截断" in agg["note"] and "推测" in agg["note"])
+    finally:
+        (runner.read_pid_thread_stats, runner.read_proc_comm, runner.read_pid_stat_ticks,
+         runner.read_stat_core_ticks, runner.time) = saved
+
+
+# --- 8. client process-tree CPU sampling (fake /proc) -------------------------
+def check_client_cpu_sampler() -> None:
+    saved = (runner.read_pid_tree, runner.read_pid_stat_ticks, runner.time)
+    fake_time = FakeTime(3000.0)
+    try:
+        trees = {1: [1000, 1001, 1002], 2: [1000, 1001, 1002], 3: [1000]}
+        ticks = {
+            1: {1000: 1000, 1001: 2000, 1002: 2000},
+            2: {1000: 1020, 1001: 2080, 1002: 2030},  # root +20, child +80, child +30
+            3: None,  # everything unreadable (bench exited)
+        }
+        state = {"t": 1}
+
+        def fake_tree(root):
+            return trees[state["t"]]
+
+        def fake_ticks(pid):
+            snap = ticks[state["t"]]
+            return None if snap is None else snap.get(pid)
+
+        runner.read_pid_tree = fake_tree
+        runner.read_pid_stat_ticks = fake_ticks
+        runner.time = fake_time
+        sampler = runner.ClientCpuSampler(1000, clk_tck=100)
+        sampler._sample_once()  # baseline
+        state["t"] = 2
+        fake_time.advance(1.0)
+        sampler._sample_once()  # total = 20 + 80 + 30 = 130% (busy_cores 1.3)
+        check(
+            "client: tree total pct",
+            sampler.samples[0]["pct"] == 130.0 and sampler.samples[0]["proc_count"] == 3,
+            str(sampler.samples),
+        )
+        state["t"] = 3
+        fake_time.advance(1.0)
+        sampler._sample_once()  # all unreadable -> sample_errors only
+        agg = sampler.stop()
+        check("client: root-gone tick only counts sample_errors", agg["sample_errors"] == 1 and agg["sample_count"] == 1, str((agg["sample_errors"], agg["sample_count"])))
+        check(
+            "client: aggregate fields",
+            agg["total_pct"]["avg"] == 130.0 and agg["total_pct"]["max"] == 130.0
+            and agg["busy_cores_avg"] == 1.3 and agg["proc_count"] == 3
+            and len(agg["samples"]) == 1,
+            str(agg),
+        )
+    finally:
+        (runner.read_pid_tree, runner.read_pid_stat_ticks, runner.time) = saved
+
+
 def main() -> int:
     print("== selfcheck_perf_tools ==")
     print("python:", sys.version.split()[0], "platform:", sys.platform)
@@ -634,7 +744,9 @@ def main() -> int:
     check_runner_summary_durability()
     check_active_files_sampler()
     check_mixed_aggregation()
-    print("== done: %d check groups, %d failure(s) ==" % (6, len(FAILURES)))
+    check_thread_sampling()
+    check_client_cpu_sampler()
+    print("== done: %d check groups, %d failure(s) ==" % (8, len(FAILURES)))
     return 1 if FAILURES else 0
 
 

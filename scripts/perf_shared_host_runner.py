@@ -255,6 +255,80 @@ def read_pid_thread_last_cpu(pid: int) -> Dict[int, int]:
     return counts
 
 
+def read_pid_thread_stats(pid: int) -> List[Tuple[int, str, int]]:
+    """Per-thread (tid, comm, utime+stime ticks) from /proc/<pid>/task.
+
+    The kernel truncates comm to 15 chars: rexdb-wal-committer appears as
+    'rexdb-wal-commit', rexdb-http-worker-N as 'rexdb-http-work'. Unnamed
+    threads (main, the periodic-maintenance thread, the accept loop in the
+    baseline version) all show the process name. Returns [] when unreadable.
+    """
+    out: List[Tuple[int, str, int]] = []
+    task_dir = "/proc/%d/task" % pid
+    try:
+        tids = os.listdir(task_dir)
+    except OSError:
+        return out
+    for tid in tids:
+        try:
+            with open("%s/%s/stat" % (task_dir, tid), "r", encoding="utf-8") as f:
+                line = f.read()
+            parts = line.rsplit(") ", 1)[1].split()
+            ticks = int(parts[11]) + int(parts[12])
+            try:
+                with open("%s/%s/comm" % (task_dir, tid), "r", encoding="utf-8") as f:
+                    comm = f.read().strip()
+            except OSError:
+                comm = ""
+            out.append((int(tid), comm, ticks))
+        except (OSError, IndexError, ValueError):
+            continue
+    return out
+
+
+def read_proc_comm(pid: int) -> str:
+    """Process/thread name from /proc/<pid>/comm ('' when unreadable)."""
+    try:
+        with open("/proc/%d/comm" % pid, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def read_pid_tree(root_pid: int) -> List[int]:
+    """Return [root_pid] + all descendant pids, by scanning /proc/*/stat ppid.
+
+    Used to attribute CPU to the whole bench client tree (driver parent +
+    per-worker child processes in process mode). Returns [root_pid] alone when
+    /proc is unreadable.
+    """
+    ppid_of: Dict[int, int] = {}
+    try:
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open("/proc/%s/stat" % entry, "r", encoding="utf-8") as f:
+                    line = f.read()
+                parts = line.rsplit(") ", 1)[1].split()
+                ppid_of[int(entry)] = int(parts[1])  # field 4: ppid
+            except (OSError, IndexError, ValueError):
+                continue
+    except OSError:
+        return [root_pid]
+    tree = [root_pid]
+    frontier = [root_pid]
+    seen = {root_pid}
+    while frontier:
+        current = frontier.pop()
+        for pid, ppid in ppid_of.items():
+            if ppid == current and pid not in seen:
+                seen.add(pid)
+                tree.append(pid)
+                frontier.append(pid)
+    return tree
+
+
 def percentile(vals: List[float], p: float) -> float:
     if not vals:
         return 0.0
@@ -422,6 +496,9 @@ class ServerCpuSampler:
         self._prev_proc: Optional[int] = None
         self._prev_cores: Optional[Dict[int, Tuple[int, int]]] = None
         self._prev_now: Optional[float] = None
+        self._prev_thread_ticks: Dict[int, int] = {}
+        # Unnamed threads share the process comm; named threads differ.
+        self.proc_name = read_proc_comm(pid)
 
     def start(self) -> None:
         self._thread = threading.Thread(target=self._run, daemon=True)
@@ -444,6 +521,7 @@ class ServerCpuSampler:
         proc = read_pid_stat_ticks(self.pid)
         cores = read_stat_core_ticks()
         threads = read_pid_thread_last_cpu(self.pid) if self.include_threads else {}
+        thread_stats = read_pid_thread_stats(self.pid) if self.include_threads else []
         if (
             self._prev_proc is not None
             and proc is not None
@@ -474,11 +552,26 @@ class ServerCpuSampler:
                     sample["thread_last_cpu_counts"] = {
                         str(k): v for k, v in sorted(threads.items())
                     }
+                # Per-thread utilization from utime+stime deltas (one core = 100%).
+                # New tids are baselined this tick (no rate over an unknown gap).
+                if self.include_threads and thread_stats:
+                    thread_rows = []
+                    for tid, comm, ticks in thread_stats:
+                        prev_t = self._prev_thread_ticks.get(tid)
+                        if prev_t is not None and ticks >= prev_t and dt > 0:
+                            pct = round(100.0 * (ticks - prev_t) / float(self.clk_tck) / dt, 2)
+                            thread_rows.append(
+                                {"tid": tid, "name": comm, "is_main": tid == self.pid, "pct": pct}
+                            )
+                    if thread_rows:
+                        sample["threads"] = thread_rows
                 self.samples.append(sample)
         # Re-baseline when a source was unreadable, so a gap never yields a rate.
         self._prev_proc = proc if proc is not None else None
         self._prev_cores = cores if cores else None
         self._prev_now = now
+        if self.include_threads:
+            self._prev_thread_ticks = {tid: ticks for tid, _comm, ticks in thread_stats}
 
     def aggregate(self) -> dict:
         proc_vals = [s["proc_cpu_pct"] for s in self.samples]
@@ -528,6 +621,68 @@ class ServerCpuSampler:
                 "CPU each thread LAST ran on at sampling time (/proc/<pid>/task/<tid>/stat "
                 "field 39), not per-thread utilization."
             )
+        out["threads"] = self._aggregate_threads()
+        return out
+
+    def _aggregate_threads(self) -> dict:
+        """Aggregate per-thread utilization samples.
+
+        Named threads are grouped by their comm as-is (the kernel truncates comm
+        to 15 chars, so rexdb-wal-committer shows as rexdb-wal-commit and
+        rexdb-http-worker-N as rexdb-http-work -- all HTTP workers merge into one
+        group). A thread whose comm equals the process comm is 'unnamed': in the
+        baseline version the periodic-maintenance thread and the accept loop are
+        unnamed, so they cannot be told apart from the main thread by name; when
+        an unnamed thread shows high occupancy, correlate with whether it only
+        appears around Compaction periods (inference, not measurement).
+        by_name[name].avg_pct/max_pct are the group TOTAL (sum over the group's
+        threads per sample, one core = 100%); count is the max concurrent
+        threads seen in the group.
+        """
+        by_name: Dict[str, List[float]] = {}
+        by_name_members: Dict[str, List[int]] = {}
+        unnamed: Dict[int, List[float]] = {}
+        unnamed_is_main: Dict[int, bool] = {}
+        sample_count = 0
+        for s in self.samples:
+            rows = s.get("threads")
+            if not rows:
+                continue
+            sample_count += 1
+            group_sums: Dict[str, float] = {}
+            group_counts: Dict[str, int] = {}
+            for row in rows:
+                name = row["name"]
+                if not name or name == self.proc_name:
+                    unnamed.setdefault(row["tid"], []).append(row["pct"])
+                    unnamed_is_main[row["tid"]] = row["is_main"]
+                else:
+                    group_sums[name] = group_sums.get(name, 0.0) + row["pct"]
+                    group_counts[name] = group_counts.get(name, 0) + 1
+            for name, total in group_sums.items():
+                by_name.setdefault(name, []).append(round(total, 2))
+                by_name_members.setdefault(name, []).append(group_counts[name])
+        out: dict = {"sample_count": sample_count, "by_name": {}, "unnamed": []}
+        for name, vals in sorted(by_name.items()):
+            out["by_name"][name] = {
+                "count": max(by_name_members[name]),
+                "avg_pct": round(sum(vals) / len(vals), 2),
+                "max_pct": round(max(vals), 2),
+            }
+        for tid, vals in sorted(unnamed.items()):
+            out["unnamed"].append({
+                "tid": tid,
+                "is_main": unnamed_is_main.get(tid, False),
+                "avg_pct": round(sum(vals) / len(vals), 2),
+                "max_pct": round(max(vals), 2),
+            })
+        out["note"] = (
+            "comm 按内核 15 字符截断（rexdb-wal-committer→rexdb-wal-commit、rexdb-http-worker-N→"
+            "rexdb-http-work）；unnamed = comm 等于进程名的线程——基线版本里周期 Compaction 的维护"
+            "线程与 accept 循环线程没有命名，无法按名与主线程区分；某个无名线程占用高时，结合它是否"
+            "只在 Compaction 周期出现来判断（这是推测，不是实测）。by_name 的 avg/max_pct 为该组"
+            "线程的合计占用（一个核 = 100%），count 为组内最大并发线程数。"
+        )
         return out
 
 
@@ -596,6 +751,103 @@ class ActiveFilesSampler:
         else:
             out.update({"first": None, "last": None, "min": None, "max": None})
         out["series"] = list(self.samples)
+        return out
+
+
+class ClientCpuSampler:
+    """Per-second CPU sampler for the bench CLIENT process tree (record-only).
+
+    The tree is the driver parent plus all descendants (in process mode that is
+    one process per write/read worker), resolved each tick by scanning
+    /proc/*/stat ppid. Each member's utime+stime tick delta becomes a percent
+    of one core (one core = 100%); the sample's `pct` is the tree total. If the
+    driver root can no longer be read (bench exited mid-window), the tick only
+    increments `sample_errors` -- it never fails the trial and never affects
+    CLEAN/DIRTY.
+    """
+
+    def __init__(self, root_pid: int, interval_sec: float = 1.0, clk_tck: Optional[int] = None) -> None:
+        self.root_pid = root_pid
+        self.interval_sec = max(0.2, float(interval_sec))
+        self.clk_tck = int(clk_tck) if clk_tck else get_clk_tck()
+        self.samples: List[dict] = []
+        self.sample_errors = 0
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._prev_pid_ticks: Dict[int, int] = None  # type: ignore[assignment]
+        self._prev_now: Optional[float] = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> dict:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+        return self.aggregate()
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_sec):
+            self._sample_once()
+
+    def _sample_once(self) -> None:
+        now = time.monotonic()
+        tree = read_pid_tree(self.root_pid)
+        ticks_by_pid: Dict[int, int] = {}
+        for pid in tree:
+            t = read_pid_stat_ticks(pid)
+            if t is not None:
+                ticks_by_pid[pid] = t
+        root_ok = self.root_pid in ticks_by_pid
+        if self._prev_pid_ticks is None or self._prev_now is None:
+            # baseline tick
+            self._prev_pid_ticks = ticks_by_pid
+            self._prev_now = now
+            if not root_ok:
+                self.sample_errors += 1
+            return
+        dt = now - self._prev_now
+        total_pct = None
+        proc_count = None
+        if root_ok and dt >= 0.05:
+            total_pct = 0.0
+            proc_count = 0
+            for pid, ticks in ticks_by_pid.items():
+                prev = self._prev_pid_ticks.get(pid)
+                if prev is None or ticks < prev:
+                    continue  # new or reset pid: baseline it, no rate over the gap
+                total_pct += 100.0 * (ticks - prev) / float(self.clk_tck) / dt
+                proc_count += 1
+            total_pct = round(total_pct, 2)
+        if not root_ok:
+            self.sample_errors += 1
+        if total_pct is not None:
+            self.samples.append({
+                "ts_epoch_ms": int(time.time() * 1000),
+                "proc_count": proc_count,
+                "pct": total_pct,
+            })
+        self._prev_pid_ticks = ticks_by_pid
+        self._prev_now = now
+
+    def aggregate(self) -> dict:
+        pcts = [s["pct"] for s in self.samples]
+        counts = [s["proc_count"] for s in self.samples if s.get("proc_count")]
+        out: dict = {
+            "interval_sec": self.interval_sec,
+            "sample_count": len(self.samples),
+            "sample_errors": self.sample_errors,
+            "proc_count": max(counts) if counts else 0,
+            "proc_count_avg": round(sum(counts) / len(counts), 2) if counts else 0.0,
+            "total_pct": {
+                "avg": round(sum(pcts) / len(pcts), 2) if pcts else 0.0,
+                "p95": round(percentile(pcts, 0.95), 2) if pcts else 0.0,
+                "max": round(max(pcts), 2) if pcts else 0.0,
+            },
+            "busy_cores_avg": round(sum(pcts) / (100.0 * len(pcts)), 3) if pcts else 0.0,
+            "samples": list(self.samples),
+        }
         return out
 
 
@@ -822,6 +1074,7 @@ def _write_partial_trial_json(
     monitor: Optional[NoiseMonitor],
     cpu_sampler: Optional[ServerCpuSampler],
     af_sampler: Optional[ActiveFilesSampler],
+    client_sampler: Optional["ClientCpuSampler"],
 ) -> str:
     """Persist what a killed trial managed to collect (rNN_<label>.partial.json)."""
     partial: dict = {
@@ -834,6 +1087,7 @@ def _write_partial_trial_json(
         "noise_partial": None,
         "server_cpu_partial": None,
         "active_files_partial": None,
+        "client_cpu_partial": None,
     }
     if monitor is not None:
         partial["noise_partial"] = {
@@ -852,6 +1106,11 @@ def _write_partial_trial_json(
         partial["active_files_partial"] = {
             "samples": list(af_sampler.samples),
             "sample_errors": af_sampler.sample_errors,
+        }
+    if client_sampler is not None:
+        partial["client_cpu_partial"] = {
+            "samples": list(client_sampler.samples),
+            "sample_errors": client_sampler.sample_errors,
         }
     partial_path = os.path.join(out_dir, "r%02d_%s.partial.json" % (round_idx, label))
     atomic_write_text(partial_path, json.dumps(partial, indent=2, ensure_ascii=False))
@@ -877,6 +1136,7 @@ def run_single_trial(
     monitor: Optional[NoiseMonitor] = None
     cpu_sampler: Optional[ServerCpuSampler] = None
     af_sampler: Optional[ActiveFilesSampler] = None
+    client_sampler: Optional[ClientCpuSampler] = None
     bench_proc: Optional[subprocess.Popen] = None
     trial_json_path = os.path.join(out_dir, "r%02d_%s.json" % (round_idx, label))
     try:
@@ -992,6 +1252,8 @@ def run_single_trial(
         bench_proc = subprocess.Popen(
             bench_cmd_wrapped, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True
         )
+        client_sampler = ClientCpuSampler(bench_proc.pid, interval_sec=1.0)
+        client_sampler.start()
         try:
             bench_out, bench_err = bench_proc.communicate()
         except (Interrupted, KeyboardInterrupt):
@@ -1004,6 +1266,8 @@ def run_single_trial(
         cpu_sampler = None
         af_summary = af_sampler.stop()
         af_sampler = None
+        client_summary = client_sampler.stop()
+        client_sampler = None
         load_after = round(read_loadavg_1m(), 2)
         vm_hwm_mb, vm_rss_mb = read_proc_vm_mb(srv_proc.pid)
 
@@ -1043,6 +1307,7 @@ def run_single_trial(
         # Record-only attribution data; CLEAN/DIRTY rules above are unchanged.
         noise_with_server_cpu["server_cpu"] = cpu_summary
         noise_with_server_cpu["active_files"] = af_summary
+        noise_with_server_cpu["client_cpu"] = client_summary
 
         trial_record = {
             "round": round_idx,
@@ -1072,7 +1337,7 @@ def run_single_trial(
         return trial_record
     except (Interrupted, KeyboardInterrupt) as exc:
         exc.partial_file = _write_partial_trial_json(
-            out_dir, round_idx, label, started_at, phase, exc, monitor, cpu_sampler, af_sampler
+            out_dir, round_idx, label, started_at, phase, exc, monitor, cpu_sampler, af_sampler, client_sampler
         )
         exc.round = round_idx
         exc.label = label
@@ -1092,6 +1357,11 @@ def run_single_trial(
         if af_sampler is not None:
             try:
                 af_sampler.stop()
+            except Exception:
+                pass
+        if client_sampler is not None:
+            try:
+                client_sampler.stop()
             except Exception:
                 pass
         if srv_proc is not None:
@@ -1246,6 +1516,37 @@ def render_markdown(
         "字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；"
         "逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。"
     )
+    lines.append(
+        "- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。"
+        "有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；"
+        "`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；"
+        "某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。"
+        "`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。"
+        "逐秒原始样本在 `noise.server_cpu.samples[*].threads`。"
+    )
+    lines.append(
+        "- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。"
+        "字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；"
+        "根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → "
+        "主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**"
+        "以上采样均只记录，不参与 CLEAN/DIRTY 判定。"
+    )
+    thread_trials = [t for t in trials if isinstance(t.get("noise", {}).get("server_cpu", {}).get("threads"), dict)]
+    if thread_trials:
+        lines.append("")
+        lines.append("| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |")
+        lines.append("|---:|---|---:|---|---|")
+        for t in thread_trials:
+            th = t["noise"]["server_cpu"]["threads"]
+            named = "; ".join(
+                "%s:%g/%g(x%d)" % (name, v["avg_pct"], v["max_pct"], v["count"])
+                for name, v in th.get("by_name", {}).items()
+            ) or "-"
+            unnamed = "; ".join(
+                "%s%s:%g/%g" % (row["tid"], "(main)" if row["is_main"] else "", row["avg_pct"], row["max_pct"])
+                for row in th.get("unnamed", [])
+            ) or "-"
+            lines.append(f"| {t['round']} | `{t['label']}` | {th.get('sample_count', 0)} | {named} | {unnamed} |")
     af_trials = [t for t in trials if isinstance(t.get("noise", {}).get("active_files"), dict)]
     if af_trials:
         lines.append("")
