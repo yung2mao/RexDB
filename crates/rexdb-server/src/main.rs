@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use rexdb_common::TrackingAllocator;
 use rexdb_schema::{AclRule, AclScope, AuthStore, Privilege};
+use rexdb_server::cli::{self, CliCommand};
 use rexdb_server::config::load_config_file;
 use rexdb_server::{RexServer, ServerConfig};
 use rexdb_storage::{EngineConfig, RexEngine};
@@ -91,21 +92,8 @@ fn parse_scope(s: &str) -> Result<AclScope, String> {
     ))
 }
 
-fn run_user_cli(args: &[String]) {
-    let mut data_dir = PathBuf::from("./rexdb_data");
-    let mut pos: Vec<&str> = Vec::new();
-    let mut i = 2;
-    while i < args.len() {
-        if args[i] == "--data-dir" && i + 1 < args.len() {
-            data_dir = PathBuf::from(&args[i + 1]);
-            i += 2;
-        } else {
-            pos.push(args[i].as_str());
-            i += 1;
-        }
-    }
-
-    let auth = match AuthStore::open(&data_dir) {
+fn run_user_cli(data_dir: &Path, pos: &[String]) {
+    let auth = match AuthStore::open(data_dir) {
         Ok(a) => a,
         Err(e) => {
             eprintln!("Failed to open AuthStore at {}: {e}", data_dir.display());
@@ -113,9 +101,10 @@ fn run_user_cli(args: &[String]) {
         }
     };
 
+    let pos: Vec<&str> = pos.iter().map(|s| s.as_str()).collect();
     let res: Result<String, String> = match pos.as_slice() {
         ["create-user", user, pass] => auth
-            .create_user(*user, *pass)
+            .create_user(*user, pass)
             .map(|_| format!(r#"{{"status":"ok","action":"create-user","user":"{user}"}}"#))
             .map_err(|e| e.to_string()),
         ["create-role", role] => auth
@@ -170,41 +159,34 @@ fn run_user_cli(args: &[String]) {
 
 fn main() {
     let args: Vec<String> = env::args().collect();
-    match args.get(1).map(|s| s.as_str()) {
-        Some("repair") => {
-            let mut data_dir = PathBuf::from("./rexdb_data");
-            let mut i = 2;
-            while i < args.len() {
-                if args[i] == "--data-dir" && i + 1 < args.len() {
-                    data_dir = PathBuf::from(&args[i + 1]);
-                    i += 2;
-                } else {
-                    i += 1;
-                }
-            }
+    let command = match cli::parse_cli(&args) {
+        Ok(c) => c,
+        Err(msg) => {
+            eprintln!("rexdb-server: {msg}");
+            process::exit(2);
+        }
+    };
+    let server_args = match command {
+        CliCommand::Help => {
+            print!("{}", cli::HELP_TEXT);
+            return;
+        }
+        CliCommand::Version => {
+            println!("rexdb-server {}", env!("CARGO_PKG_VERSION"));
+            return;
+        }
+        CliCommand::Repair { data_dir } => {
             run_repair(&data_dir);
             return;
         }
-        Some("user") => {
-            run_user_cli(&args);
+        CliCommand::User { data_dir, pos } => {
+            run_user_cli(&data_dir, &pos);
             return;
         }
-        _ => {}
-    }
+        CliCommand::Serve(a) => a,
+    };
 
-    // First pass: check for --config <path>
-    let mut config_path: Option<PathBuf> = None;
-    let mut i = 1;
-    while i < args.len() {
-        if args[i] == "--config" && i + 1 < args.len() {
-            config_path = Some(PathBuf::from(&args[i + 1]));
-            i += 2;
-        } else {
-            i += 1;
-        }
-    }
-
-    let file_cfg = match config_path {
+    let file_cfg = match server_args.config_path {
         Some(ref p) => match load_config_file(p) {
             Ok(c) => c,
             Err(e) => {
@@ -219,68 +201,41 @@ fn main() {
         .ok()
         .map(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
 
-    let mut data_dir = file_cfg
+    // CLI flags override the config file, which overrides built-in defaults.
+    let data_dir = server_args
         .data_dir
+        .or_else(|| file_cfg.data_dir.clone())
         .unwrap_or_else(|| PathBuf::from("./rexdb_data"));
-    let mut bind_addr = file_cfg
+    let bind_addr = server_args
         .bind
+        .or(file_cfg.bind)
         .unwrap_or_else(|| "127.0.0.1:6655".to_string());
-    let mut max_memory_mb: usize = file_cfg.max_memory_mb.unwrap_or(256);
-    let mut auth_enabled = file_cfg.auth.unwrap_or(false);
-    let mut console_enabled = file_cfg.console.or(env_console).unwrap_or(false);
-    let mut max_rps_per_tenant: Option<u32> = file_cfg.max_rps_per_tenant;
-    let mut compact_interval_secs: u64 = file_cfg.compact_interval_secs.unwrap_or(60);
-    let mut ttl_reclaim_interval_secs: u64 = file_cfg.ttl_reclaim_interval_secs.unwrap_or(0);
-    let mut global_ttl_ms: Option<i64> = file_cfg.global_ttl_ms;
+    let max_memory_mb: usize = server_args
+        .max_memory_mb
+        .or(file_cfg.max_memory_mb)
+        .unwrap_or(256);
+    let auth_enabled = server_args.auth || file_cfg.auth.unwrap_or(false);
+    let console_enabled = server_args
+        .console
+        .or(file_cfg.console)
+        .or(env_console)
+        .unwrap_or(false);
+    let max_rps_per_tenant: Option<u32> = server_args
+        .max_rps_per_tenant
+        .or(file_cfg.max_rps_per_tenant);
+    let compact_interval_secs: u64 = server_args
+        .compact_interval_secs
+        .or(file_cfg.compact_interval_secs)
+        .unwrap_or(60);
+    let ttl_reclaim_interval_secs: u64 = server_args
+        .ttl_reclaim_interval_secs
+        .or(file_cfg.ttl_reclaim_interval_secs)
+        .unwrap_or(0);
+    let global_ttl_ms: Option<i64> = server_args.global_ttl_ms.or(file_cfg.global_ttl_ms);
 
-    // Second pass: CLI flags override config file and env vars
-    i = 1;
-    while i < args.len() {
-        match args[i].as_str() {
-            "--config" if i + 1 < args.len() => i += 2,
-            "--data-dir" if i + 1 < args.len() => {
-                data_dir = PathBuf::from(&args[i + 1]);
-                i += 2;
-            }
-            "--bind" if i + 1 < args.len() => {
-                bind_addr = args[i + 1].clone();
-                i += 2;
-            }
-            "--max-memory-mb" if i + 1 < args.len() => {
-                max_memory_mb = args[i + 1].parse().unwrap_or(max_memory_mb);
-                i += 2;
-            }
-            "--max-rps-per-tenant" if i + 1 < args.len() => {
-                max_rps_per_tenant = args[i + 1].parse().ok();
-                i += 2;
-            }
-            "--compact-interval-secs" if i + 1 < args.len() => {
-                compact_interval_secs = args[i + 1].parse().unwrap_or(compact_interval_secs);
-                i += 2;
-            }
-            "--ttl-reclaim-interval-secs" if i + 1 < args.len() => {
-                ttl_reclaim_interval_secs =
-                    args[i + 1].parse().unwrap_or(ttl_reclaim_interval_secs);
-                i += 2;
-            }
-            "--global-ttl-ms" if i + 1 < args.len() => {
-                global_ttl_ms = args[i + 1].parse().ok();
-                i += 2;
-            }
-            "--auth" => {
-                auth_enabled = true;
-                i += 1;
-            }
-            "--console" => {
-                console_enabled = true;
-                i += 1;
-            }
-            "--no-console" => {
-                console_enabled = false;
-                i += 1;
-            }
-            _ => i += 1,
-        }
+    if let Err(msg) = cli::validate_bind_addr(&bind_addr) {
+        eprintln!("rexdb-server: {msg}");
+        process::exit(2);
     }
 
     let engine_cfg = EngineConfig {
