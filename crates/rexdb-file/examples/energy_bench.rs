@@ -108,7 +108,7 @@ fn main() {
 
     // Query benchmarks
     let open_start = Instant::now();
-    let mut reader = RxfReader::open(&path).unwrap();
+    let reader = RxfReader::open(&path).unwrap();
     println!(
         "\n--- Query Results (File open + index load: {:.2} ms) ---",
         open_start.elapsed().as_secs_f64() * 1000.0

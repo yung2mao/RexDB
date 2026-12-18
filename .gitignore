@@ -5,3 +5,6 @@
 *.wal
 .DS_Store
 Thumbs.db
+/tmp/
+**/__pycache__/
+/reports/perf-data/
