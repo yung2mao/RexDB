@@ -64,6 +64,7 @@ import http.client
 import json
 import math
 import os
+import shlex
 import shutil
 import signal
 import socket
@@ -1118,6 +1119,102 @@ def _write_partial_trial_json(
     return partial_path
 
 
+def _post_admin_compact(port: int) -> dict:
+    """POST /api/v1/admin/compact once; the 200 response is synchronous and
+    carries the compaction stats (input/output files, rows dropped, peak mem)."""
+    t0 = time.time()
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=120.0)
+    try:
+        conn.request("POST", "/api/v1/admin/compact", body=b"",
+                     headers={"Content-Length": "0", "Connection": "close"})
+        resp = conn.getresponse()
+        body = resp.read()[:500].decode("utf-8", "replace")
+        status = resp.status
+    finally:
+        try:
+            conn.close()
+        except Exception:
+            pass
+    return {"http_status": status, "elapsed_sec": round(time.time() - t0, 3), "response": body}
+
+
+def _run_read_only_phase(
+    args: argparse.Namespace,
+    srv_pid: int,
+    port: int,
+    client_mode: str,
+    bench_data: dict,
+    out_dir: str,
+    round_idx: int,
+    label: str,
+) -> dict:
+    """E5 B/C scenario: read-only phase (writers=0) on the SAME server and data
+    dir as the write phase that just finished. Optionally compacts once first
+    (C). The aggregation query window is pinned to the write phase's final
+    frontier so every reader scans the same span. Fresh samplers keep the
+    read-phase attribution data separate from the write-phase numbers.
+    """
+    frontier = (bench_data.get("write") or {}).get("frontier_ts_ms")
+    compaction = None
+    if args.admin_compact_before_read:
+        compaction = _post_admin_compact(port)
+        print(f"[compact] http={compaction['http_status']} in {compaction['elapsed_sec']}s "
+              f"resp={compaction['response'][:120]}", flush=True)
+    readers_ro = args.readers_ro if args.readers_ro is not None else args.readers
+    read_json_path = os.path.join(out_dir, "r%02d_%s_read.json" % (round_idx, label))
+    bench_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf_http_bench.py")
+    read_cmd = [
+        sys.executable, bench_script, "mixed",
+        "--host", "127.0.0.1", "--port", str(port),
+        "--writers", "0", "--readers", str(readers_ro),
+        "--devices", str(args.devices),
+        "--batch-rows", "100", "--fields", str(args.fields), "--step-ms", "100",
+        "--duration", str(args.post_write_read_sec),
+        "--client-mode", client_mode,
+        "--query-window-mode", "sliding",
+    ]
+    if frontier:
+        read_cmd += ["--query-end-ts", str(int(frontier))]
+    read_cmd += ["--no-warmup", "--json-out", read_json_path]
+
+    print(f"[read-only] {args.post_write_read_sec}s readers={readers_ro} mode={client_mode} "
+          f"query_end_ts={frontier} compact_before={bool(compaction)}", flush=True)
+    cpu_sampler = ServerCpuSampler(srv_pid, [], interval_sec=1.0)
+    af_sampler = ActiveFilesSampler("127.0.0.1", port, interval_sec=1.0)
+    t0 = time.time()
+    proc = subprocess.Popen(
+        wrap_cmd(read_cmd, args.client_cpus, False),
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True,
+    )
+    client_sampler = ClientCpuSampler(proc.pid, interval_sec=1.0)
+    cpu_sampler.start()
+    af_sampler.start()
+    client_sampler.start()
+    try:
+        _out, err = proc.communicate()
+    finally:
+        cpu_summary = cpu_sampler.stop()
+        af_summary = af_sampler.stop()
+        client_summary = client_sampler.stop()
+    if proc.returncode != 0 or not os.path.exists(read_json_path):
+        raise RuntimeError(
+            f"read-only bench failed (rc={proc.returncode}): {(err or '').strip()}"
+        )
+    with open(read_json_path, "r", encoding="utf-8") as f:
+        read_data = json.load(f)
+    m_after = read_data.get("metrics_after") if isinstance(read_data.get("metrics_after"), dict) else {}
+    return {
+        "elapsed_sec": round(time.time() - t0, 2),
+        "readers": readers_ro,
+        "client_mode": read_data.get("client_mode"),
+        "metrics": extract_key_metrics("b4", read_data),
+        "active_files_after": m_after.get("active_files"),
+        "json_file": os.path.basename(read_json_path),
+        "compaction_before": compaction,
+        "noise": {"server_cpu": cpu_summary, "active_files": af_summary, "client_cpu": client_summary},
+    }
+
+
 def run_single_trial(
     args: argparse.Namespace,
     round_idx: int,
@@ -1126,8 +1223,10 @@ def run_single_trial(
     data_dir: str,
     extra_server_args: List[str],
     out_dir: str,
+    client_mode_override: Optional[str] = None,
 ) -> dict:
     ncpu = read_ncpu()
+    client_mode = client_mode_override or args.client_mode
     started_at = datetime.now().astimezone().isoformat(timespec="seconds")
     phase = "gate_wait"
     load_before, gate_passed = wait_for_load_gate(args.max_load_ratio, args.gate_timeout)
@@ -1223,10 +1322,12 @@ def run_single_trial(
                 "--duration",
                 str(args.duration),
                 "--client-mode",
-                str(args.client_mode),
+                str(client_mode),
                 "--json-out",
                 trial_json_path,
             ]
+            if args.files_target > 0:
+                bench_cmd += ["--files-target", str(args.files_target)]
 
         phase = "bench"
         bench_cmd_wrapped = wrap_cmd(bench_cmd, args.client_cpus, False)
@@ -1303,6 +1404,22 @@ def run_single_trial(
         if isinstance(m_after, dict):
             active_files = m_after.get("active_files")
 
+        # E5 B/C: optional read-only phase on the same server and data dir
+        # (writers=0, aggregation window pinned to the write frontier; optional
+        # one-shot manual compaction first). Runs only for suite b4.
+        read_only: Optional[dict] = None
+        if args.post_write_read_sec > 0:
+            read_only = _run_read_only_phase(
+                args, srv_proc.pid, port, client_mode, bench_data, out_dir, round_idx, label
+            )
+            print(
+                f"[read-only] read_p50={read_only['metrics'].get('read_p50_ms')}ms "
+                f"read_p99={read_only['metrics'].get('read_p99_ms')}ms "
+                f"qps={read_only['metrics'].get('read_qps')} "
+                f"errors={int(read_only['metrics'].get('errors', 0))}",
+                flush=True,
+            )
+
         noise_with_server_cpu = dict(noise)
         # Record-only attribution data; CLEAN/DIRTY rules above are unchanged.
         noise_with_server_cpu["server_cpu"] = cpu_summary
@@ -1325,6 +1442,7 @@ def run_single_trial(
             "dirty": len(dirty_reasons) > 0,
             "dirty_reasons": dirty_reasons,
             "metrics": metrics,
+            "read_only": read_only,
             "json_file": os.path.basename(trial_json_path),
         }
         status_tag = "DIRTY" if trial_record["dirty"] else "CLEAN"
@@ -1641,8 +1759,9 @@ def run_all_trials(
     # (the old failure mode of the r2 archive) still leaves a valid summary.json.
     _, _, md_text = write_summary(args, labels, trials, args.out_dir, complete=False)
     try:
-        for round_idx, (label, sbin, ddir, extra) in schedule:
-            rec = run_single_trial(args, round_idx, label, sbin, ddir, extra, args.out_dir)
+        for round_idx, (label, sbin, ddir, extra, cm_override) in schedule:
+            rec = run_single_trial(args, round_idx, label, sbin, ddir, extra, args.out_dir,
+                                   client_mode_override=cm_override)
             trials.append(rec)
             _, _, md_text = write_summary(args, labels, trials, args.out_dir, complete=False)
     except (Interrupted, KeyboardInterrupt) as exc:
@@ -1716,7 +1835,10 @@ def main() -> int:
 def main() -> None:
     parser = argparse.ArgumentParser(description="RexDB Shared-Host Denoised Benchmark Runner")
     parser.add_argument("--suite", choices=["b2", "b4"], required=True, help="Benchmark suite (b2=ingest KA, b4=mixed RW)")
-    parser.add_argument("--mode", choices=["dual-media", "ab-bins"], default="dual-media")
+    parser.add_argument("--mode", choices=["dual-media", "ab-bins", "shm-only"], default="dual-media",
+                        help="dual-media = /dev/shm vs real disk; ab-bins = two server "
+                             "binaries; shm-only = single memory-disk dir, thread-mode vs "
+                             "process-mode client comparison (suite b4 only, E5 group A)")
     parser.add_argument("--rounds", type=int, default=5, help="Interleaved rounds per arm (recommended 5..7)")
     parser.add_argument("--out-dir", required=True, help="Directory for raw JSONs, summary.json, and summary.md")
 
@@ -1730,6 +1852,21 @@ def main() -> None:
     parser.add_argument("--disk-dir", default="/tmp/rexdb_bench_disk")
     parser.add_argument("--work-dir", default="/dev/shm/rexdb_bench_ab", help="Used in ab-bins mode")
     parser.add_argument("--keep-data", action="store_true", help="Do not delete temp data dirs after each round")
+    parser.add_argument("--server-extra-args", default="",
+                        help="Extra server CLI args appended verbatim to every server start "
+                             "(shlex-split; e.g. '--compact-interval-secs 0' for E5 group C)")
+    parser.add_argument("--files-target", type=int, default=0,
+                        help="b4: stop the write phase once /health active_files >= N "
+                             "(0 = run the full --duration; E5 group C files tier)")
+    parser.add_argument("--post-write-read-sec", type=int, default=0,
+                        help="b4: after the write phase, run a read-only phase (writers=0) "
+                             "of N seconds on the SAME server and data dir, window pinned "
+                             "to the write frontier (E5 groups B/C; 0 = disabled)")
+    parser.add_argument("--readers-ro", type=int, default=None,
+                        help="Reader count for the read-only phase (default: same as --readers)")
+    parser.add_argument("--admin-compact-before-read", action="store_true",
+                        help="b4: POST /api/v1/admin/compact once before the read-only phase "
+                             "(E5 group C; requires --post-write-read-sec > 0)")
 
     # Isolation & gating
     parser.add_argument("--server-cpus", default=None, help="Server pinning CPU list for taskset, e.g. '0-7', '1,5,6,7', '0-2,6'")
@@ -1765,23 +1902,37 @@ def main() -> None:
     args = parser.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)
 
+    if args.mode == "shm-only" and args.suite != "b4":
+        raise SystemExit("--mode shm-only compares client architectures and applies to --suite b4 only")
+    if args.post_write_read_sec > 0 and args.suite != "b4":
+        raise SystemExit("--post-write-read-sec applies to --suite b4 only")
+    if args.admin_compact_before_read and args.post_write_read_sec <= 0:
+        raise SystemExit("--admin-compact-before-read requires --post-write-read-sec > 0")
+
     if args.auto_pin and not (args.server_cpus or args.client_cpus):
         args.server_cpus, args.client_cpus = auto_select_cpus(
             args.auto_pin_server_cpus, args.auto_pin_client_cpus
         )
         print(f"[auto-pin] selected server_cpus={args.server_cpus}, client_cpus={args.client_cpus}", flush=True)
 
+    base_extra = shlex.split(args.server_extra_args) if args.server_extra_args else []
     if args.mode == "dual-media":
         arms = [
-            ("shm", args.server_bin, args.shm_dir, []),
-            ("disk", args.server_bin, args.disk_dir, []),
+            ("shm", args.server_bin, args.shm_dir, list(base_extra), None),
+            ("disk", args.server_bin, args.disk_dir, list(base_extra), None),
         ]
-    else:
+    elif args.mode == "ab-bins":
         if not args.server_bin_a or not args.server_bin_b:
             raise SystemExit("ab-bins mode requires --server-bin-a and --server-bin-b")
         arms = [
-            (args.label_a, args.server_bin_a, os.path.join(args.work_dir, args.label_a), []),
-            (args.label_b, args.server_bin_b, os.path.join(args.work_dir, args.label_b), []),
+            (args.label_a, args.server_bin_a, os.path.join(args.work_dir, args.label_a), list(base_extra), None),
+            (args.label_b, args.server_bin_b, os.path.join(args.work_dir, args.label_b), list(base_extra), None),
+        ]
+    else:  # shm-only: same memory-disk dir for both arms (each round rebuilds it);
+        # the compared variable is the client architecture (thread vs process).
+        arms = [
+            ("shm-thread", args.server_bin, args.shm_dir, list(base_extra), "thread"),
+            ("shm-process", args.server_bin, args.shm_dir, list(base_extra), "process"),
         ]
 
     trials, interrupted, error, md_text = run_all_trials(args, arms)

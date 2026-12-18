@@ -446,6 +446,38 @@ def fetch_metrics(host: str, port: int, auth: Optional[str]) -> Optional[dict]:
     return None
 
 
+def fetch_active_files(host: str, port: int, auth: Optional[str]) -> Optional[int]:
+    """GET /health and return active_files (None on any failure)."""
+    c = KeepAliveClient(host, port, auth=auth, keep_alive=False)
+    status, data, _ = c.request("GET", "/health")
+    c.close()
+    if status != 200:
+        return None
+    try:
+        af = json.loads(data.decode("utf-8")).get("active_files")
+        return None if af is None else int(af)
+    except Exception:
+        return None
+
+
+def _files_target_monitor(host: str, port: int, auth: Optional[str], target: int,
+                          stop_event, stop_info: dict, poll_sec: float = 0.5) -> None:
+    """Parent-side poller: flips stop_event once /health active_files >= target.
+
+    Runs in the benchmark driver process only (never shipped to a worker). The
+    observed value and the stop reason are recorded in stop_info for the result
+    JSON, so an early stop is visible, never silently merged into a deadline stop.
+    """
+    while not stop_event.is_set():
+        af = fetch_active_files(host, port, auth)
+        if af is not None and af >= target:
+            stop_info["active_files_at_stop"] = af
+            stop_info["reason"] = "files_target"
+            stop_event.set()
+            return
+        time.sleep(poll_sec)
+
+
 # Top-level picklable worker functions for `--multiprocess` (Windows + Linux safe)
 def _ingest_worker(params: dict) -> Tuple[List[float], int, int, int, int, dict]:
     cid = params["cid"]
@@ -707,9 +739,10 @@ def _mixed_writer_worker(params: dict, out_q) -> None:
     errs = 0
     rej = 0
     deadline = time.monotonic() + params["duration"]
+    stop = params.get("stop_event")
     seq = 0
     wid = params["wid"]
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and not (stop is not None and stop.is_set()):
         dev_id = (wid + seq * params["writers"]) % params["devices"]
         ts = params["base_ts"] + seq * params["batch_rows"] * params["step_ms"]
         payload = build_ilp_batch(
@@ -754,9 +787,10 @@ def _mixed_reader_worker(params: dict, out_q) -> None:
     win_last: Optional[int] = None
     win_max: Optional[int] = None
     deadline = time.monotonic() + params["duration"]
+    stop = params.get("stop_event")
     i = 0
     rid = params["rid"]
-    while time.monotonic() < deadline:
+    while time.monotonic() < deadline and not (stop is not None and stop.is_set()):
         dev_id = (rid + i) % params["devices"]
         is_last = i % 2 == 0
         if is_last:
@@ -917,14 +951,15 @@ def _aggregate_mixed_results(
 MIXED_JOIN_GRACE_SEC = 35.0
 
 
-def _run_mixed_threads(args: argparse.Namespace) -> tuple:
+def _run_mixed_threads(args: argparse.Namespace, external_stop=None) -> tuple:
     """Legacy single-process client: writer/reader threads sharing the GIL.
 
     Workers accumulate locally (same tuple shapes as the process workers) and
     publish under a lock at exit. The write frontier is a lock-guarded shared
-    int; aggregation queries follow it in sliding mode.
+    int; aggregation queries follow it in sliding mode. `external_stop` (an
+    Event with .is_set()) lets the caller stop the phase early (files-target).
     """
-    stop_event = threading.Event()
+    stop_event = external_stop if external_stop is not None else threading.Event()
     results = {"write": [], "read": []}
     lock = threading.Lock()
     frontier = ThreadFrontier(args.base_ts)
@@ -1021,20 +1056,26 @@ def _run_mixed_threads(args: argparse.Namespace) -> tuple:
         t.start()
         threads.append(t)
 
-    time.sleep(args.duration)
+    # Wait out the duration OR an early external stop (files-target), whichever
+    # comes first; then always set the event so workers and the monitor exit.
+    t_end = time.monotonic() + args.duration
+    while time.monotonic() < t_end and not stop_event.is_set():
+        time.sleep(0.05)
     stop_event.set()
     for t in threads:
         t.join()
     return results["write"], results["read"], 0, frontier.current()
 
 
-def _run_mixed_process(args: argparse.Namespace) -> tuple:
+def _run_mixed_process(args: argparse.Namespace, external_stop=None) -> tuple:
     """Process-mode client: one OS process per write/read worker (spawn-safe).
 
-    Each worker stops at its own deadline; the parent joins with a timeout and
-    terminates stragglers (counted and reported, not silently normalized). A
-    collector thread drains the result queue concurrently with the joins so
-    large result payloads cannot deadlock a worker on a full pipe buffer.
+    Each worker stops at its own deadline (or when `external_stop` -- a
+    multiprocessing.Event -- is set, e.g. by the files-target monitor); the
+    parent joins with a timeout and terminates stragglers (counted and
+    reported, not silently normalized). A collector thread drains the result
+    queue concurrently with the joins so large result payloads cannot deadlock
+    a worker on a full pipe buffer.
     """
     out_q = multiprocessing.Queue()
     frontier = ProcessFrontier(args.base_ts)
@@ -1054,6 +1095,7 @@ def _run_mixed_process(args: argparse.Namespace) -> tuple:
             "device_prefix": args.device_prefix,
             "duration": args.duration,
             "frontier": frontier,
+            "stop_event": external_stop,
         }
         procs.append(multiprocessing.Process(target=_mixed_writer_worker, args=(params, out_q)))
     for rid in range(args.readers):
@@ -1070,6 +1112,7 @@ def _run_mixed_process(args: argparse.Namespace) -> tuple:
             "window_mode": args.query_window_mode,
             "window_ms": args.query_window_ms,
             "end_ts_pin": args.query_end_ts,
+            "stop_event": external_stop,
         }
         procs.append(multiprocessing.Process(target=_mixed_reader_worker, args=(params, out_q)))
 
@@ -1126,12 +1169,30 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
             warm.request("POST", "/api/v1/write/ilp", p)
         warm.close()
 
+    # E5 files-tier scenario: --files-target N stops the phase early once
+    # /health reports active_files >= N. The monitor runs in this parent
+    # process and flips a shared Event; workers keep their deadline as the
+    # upper bound. The stop reason and observed value land in the result JSON.
+    stop_event = None
+    stop_info: dict = {"reason": "deadline", "active_files_at_stop": None, "target": None}
+    if getattr(args, "files_target", 0) and args.files_target > 0:
+        stop_info["target"] = args.files_target
+        stop_event = multiprocessing.Event() if args.client_mode == "process" else threading.Event()
+        monitor = threading.Thread(
+            target=_files_target_monitor,
+            args=(args.host, args.port, args.auth, args.files_target, stop_event, stop_info),
+            daemon=True,
+        )
+        monitor.start()
+
     t0 = time.perf_counter()
     if args.client_mode == "process":
-        write_results, read_results, terminated, frontier_final = _run_mixed_process(args)
+        write_results, read_results, terminated, frontier_final = _run_mixed_process(args, stop_event)
     else:
-        write_results, read_results, terminated, frontier_final = _run_mixed_threads(args)
+        write_results, read_results, terminated, frontier_final = _run_mixed_threads(args, stop_event)
     elapsed = time.perf_counter() - t0
+    if stop_event is not None:
+        stop_event.set()  # release the monitor even if it never hit the target
 
     metrics = fetch_metrics(args.host, args.port, args.auth)
     result = _aggregate_mixed_results(
@@ -1139,6 +1200,9 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
         write_results, read_results, terminated, metrics,
         args.base_ts, args.query_window_mode, args.query_window_ms, frontier_final,
     )
+    result["files_target"] = stop_info["target"]
+    result["stop_reason"] = stop_info["reason"]
+    result["active_files_at_stop"] = stop_info["active_files_at_stop"]
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return result
 
@@ -1306,6 +1370,14 @@ def main() -> None:
         action="store_true",
         help="Skip device warmup writes (implied when --writers 0; read-only phases "
              "against an existing data dir must not write)",
+    )
+    p_mix.add_argument(
+        "--files-target",
+        type=int,
+        default=0,
+        help="Stop the phase early once GET /health reports active_files >= N "
+             "(0 = run to --duration; E5 files-tier scenario, result JSON records "
+             "stop_reason/active_files_at_stop)",
     )
 
     p_soak = sub.add_parser("soak-http", help="Sustained HTTP soak with periodic metrics sampling")

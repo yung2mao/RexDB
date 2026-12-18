@@ -8,20 +8,26 @@ Flow:
      device via the bench's own payload builder -- imported, not copied).
   3. Start N writer PROCESSES (multiprocessing; module-level spawn-safe worker)
      that continuously write predictable batches. Every batch that returns
-     success with `rejected == []` is appended as one JSON line to a local log
-     file with flush+fsync BEFORE it counts as "confirmed" (device id, seq,
-     first/last row timestamp, row count, exact power_kw sum/min/max from the
-     payload formula, and whether the request needed the client's transparent
-     retry). The payload matches scripts/perf_http_bench.py: per row
+     success with `rejected == []` is appended as one JSON line to THAT
+     writer's own log file (<prefix>.w<wid>) with flush+fsync BEFORE it counts
+     as "confirmed" (device id, seq, first/last row timestamp, row count,
+     exact power_kw sum/min/max from the payload formula, and whether the
+     request needed the client's transparent retry). One file per writer:
+     concurrent appends from several processes to one shared file are not
+     safe on Windows (append = seek-to-end per write; observed as overwritten
+     records and a corrupted blank line in the 2026-12-18 pre-fix run). The
+     payload matches scripts/perf_http_bench.py: per row
      power_kw = 100.0 + ((device_id + r) % 250) * 0.25,
      ts = base_ts + seq*batch_rows*step_ms + r*step_ms (bench.build_ilp_batch).
-  4. After --write-sec seconds, while the writers are STILL running, the server
-     is killed: SIGKILL via os.kill on Linux; TerminateProcess (proc.kill()) on
-     Windows. Both are "the process dies immediately with no chance to flush" —
-     equivalent for this check. Writers stop; the batches that were in flight
-     at kill time (request started at or before the kill, response never
-     arrived) are reported; the write throughput of the last full wall-second
-     before the kill is recorded.
+  4. After --write-sec seconds, while the writers are STILL running, the kill
+     epoch (wall-clock ms) is written into a multiprocessing.Value shared with
+     the writers and THEN the server is killed: SIGKILL via os.kill on Linux;
+     TerminateProcess (proc.kill()) on Windows. Both are "the process dies
+     immediately with no chance to flush" — equivalent for this check.
+     Writers stop; the batches that were in flight at kill time (request
+     started at or before the kill epoch, response never arrived) are
+     reported; the write throughput of the last full wall-second before the
+     kill is recorded.
   5. Restart the same binary on the SAME data dir, wait for /health, record the
      restart time (includes WAL recovery).
   6. Verify over HTTP /api/v1/query:
@@ -49,23 +55,24 @@ Flow:
 
 Exit codes: 0 = PASS, 1 = FAIL, 2 = setup/usage error.
 
-KNOWN ISSUE (WIP, under investigation as of 2026-12-18, see
+KNOWN ISSUE -> FIXED (2026-12-18, see
 reports/2026-12-18-stage-summary-harness-hardening.md section 5):
-On Windows, when this script's OWN process runs the verification burst
-(8 threads, new connection per query) against the freshly restarted
-server, a large fraction of its connect() calls can be refused
-(WinError 10061) even though the server process is alive, still
-LISTENING (netstat), and /health returns 200 again immediately after
+On Windows, when this script's OWN process used to run the verification
+burst (8 threads, new connection per query) against the freshly restarted
+server, a large fraction of its connect() calls could be refused
+(WinError 10061) even though the server process was alive, still
+LISTENING (netstat), and /health returned 200 again immediately after
 the burst window. The identical burst from an INDEPENDENT python
-process against the same server at the same moment succeeds 2000/2000,
+process against the same server at the same moment succeeded 2000/2000,
 and manually started servers (same port kill+restart sequence, kill-9
-recovered data dir, fresh data dir) never refuse. Conclusion so far:
-NOT a server crash and not port reuse; the refusal is local to the
-orchestrating process (which owns the multiprocessing machinery). The
-server-side cause, if any, is not established; the product code is
-identical to master (ad66e4e). The script treats unverified batches as
-a FAIL reason ("data unproven") -- nothing is relaxed. On Linux this
-phenomenon has NOT been observed or tested yet (S3 will show).
+recovered data dir, fresh data dir) never refused. The refusal was local
+to the orchestrating process (which owns the multiprocessing machinery).
+FIX: the whole verification phase now runs in an independent OS process
+(scripts/kill9_verify_worker.py, plain `sys.executable` subprocess with no
+multiprocessing machinery in its ancestry), so the burst originates from a
+clean client exactly like the successful external probes. If the worker
+itself fails, times out or crashes, the run is marked FAIL ("data
+unproven") -- nothing is relaxed.
 
 Self-test note: the full flow is exercised on Windows with the release binary
 (TerminateProcess); the Linux SIGKILL + taskset paths are not verified on this
@@ -90,7 +97,6 @@ import socket
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
 from typing import List, Optional, Tuple
 
 _SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -140,7 +146,14 @@ def append_confirmed(log_path: str, record: dict) -> None:
 
 
 def _kill9_writer_worker(params: dict, out_q) -> None:
-    """One writer process: predictable batches, fsync-confirmed log, in-flight tracking."""
+    """One writer process: predictable batches, fsync-confirmed log, in-flight tracking.
+
+    Appends to its OWN log file only (params["log_path"]): concurrent appends
+    from several processes to one shared file are not safe on Windows
+    (append = seek-to-end per write, so writers overwrite each other's
+    records -- observed as lost confirmed batches and a corrupted blank
+    line in the 2026-12-18 pre-fix run).
+    """
     client = bench.KeepAliveClient(params["host"], params["port"], keep_alive=True)
     stop_event = params["stop_event"]
     log_path = params["log_path"]
@@ -152,6 +165,7 @@ def _kill9_writer_worker(params: dict, out_q) -> None:
     wid = params["wid"]
     prefix = params["device_prefix"]
     fields = params["fields"]
+    kill_epoch_holder = params.get("kill_epoch_holder")
     deadline = time.monotonic() + params["write_sec"]
 
     confirmed = 0
@@ -186,6 +200,11 @@ def _kill9_writer_worker(params: dict, out_q) -> None:
         }
         status, data, _ms = client.request("POST", "/api/v1/write/ilp", payload)
         ok, written, rej_cnt = bench.verify_ilp_response(status, data, batch_rows)
+        # The kill epoch is written by the parent into the shared value right
+        # before the kill; read it at classification time (the params dict is
+        # built before the writers start, so it cannot carry the timestamp).
+        killed_ms = int(kill_epoch_holder.value) if kill_epoch_holder is not None \
+            else int(params.get("kill_epoch_ms", 0))
         if ok and rej_cnt == 0:
             confirmed += 1
             confirmed_rows += batch_rows
@@ -202,11 +221,11 @@ def _kill9_writer_worker(params: dict, out_q) -> None:
                 "retried": client.last_retried,
             })
             inflight_desc = None
-        elif inflight_desc is not None and inflight_desc["started_epoch_ms"] <= params.get("kill_epoch_ms", 0):
+        elif inflight_desc is not None and inflight_desc["started_epoch_ms"] <= killed_ms:
             # A request that started at/before the kill and never got a response:
             # its data may or may not have landed; reported as in-flight.
             inflight_at_kill.append(inflight_desc)
-        elif ok is False and params.get("kill_epoch_ms") and inflight_started > params["kill_epoch_ms"]:
+        elif ok is False and killed_ms and inflight_started > killed_ms:
             failed_after_kill += 1
         inflight_desc = None
         seq += 1
@@ -270,233 +289,61 @@ def kill_server(proc: subprocess.Popen) -> str:
     return sig
 
 
-def query_curve(host: str, port: int, sql: str) -> List[dict]:
-    """POST one rollup query; returns the curve points (count/min/max/avg)."""
-    conn = http.client.HTTPConnection(host, port, timeout=15.0)
-    try:
-        conn.request("POST", "/api/v1/query", body=sql.encode("utf-8"),
-                     headers={"Content-Length": str(len(sql.encode("utf-8"))), "Connection": "close"})
-        resp = conn.getresponse()
-        data = resp.read()
-        if resp.status != 200:
-            raise RuntimeError("query failed: http %d: %s" % (resp.status, data[:200]))
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-    parsed = json.loads(data.decode("utf-8"))
-    if parsed.get("type") != "curve":
-        raise RuntimeError("unexpected query response type: %r" % (parsed.get("type"),))
-    return parsed.get("points", [])
+VERIFY_WORKER_TIMEOUT_SEC = 900.0
 
 
-def query_last(host: str, port: int, device_path: str, column: str) -> Tuple[Optional[int], Optional[float]]:
-    conn = http.client.HTTPConnection(host, port, timeout=15.0)
-    sql = "SELECT LAST(%s) FROM %s" % (column, device_path)
-    try:
-        conn.request("POST", "/api/v1/query", body=sql.encode("utf-8"),
-                     headers={"Content-Length": str(len(sql.encode("utf-8"))), "Connection": "close"})
-        resp = conn.getresponse()
-        data = resp.read()
-        if resp.status != 200:
-            raise RuntimeError("LAST query failed: http %d: %s" % (resp.status, data[:200]))
-    finally:
-        try:
-            conn.close()
-        except Exception:
-            pass
-    parsed = json.loads(data.decode("utf-8"))
-    if parsed.get("type") != "last":
-        raise RuntimeError("unexpected LAST response type: %r" % (parsed.get("type"),))
-    return parsed.get("timestamp"), parsed.get("value")
+def run_verify_subprocess(args: argparse.Namespace, port: int, confirmed: List[dict], inflight: List[dict],
+                          result: dict) -> None:
+    """Run the verify phase in an independent OS process (see module docstring).
 
-
-def curve_totals(points: List[dict]) -> Tuple[int, float, Optional[float], Optional[float]]:
-    """(count, sum, min, max) over non-filled curve points; sum = sum(avg*count)."""
-    count = 0
-    total = 0.0
-    mn = None
-    mx = None
-    for p in points:
-        if p.get("is_filled"):
-            continue
-        n = int(p.get("count", 0))
-        count += n
-        total += float(p.get("avg", 0.0)) * n
-        pmin = p.get("min")
-        pmax = p.get("max")
-        if n > 0 and pmin is not None and (mn is None or pmin < mn):
-            mn = pmin
-        if n > 0 and pmax is not None and (mx is None or pmax > mx):
-            mx = pmax
-    return count, total, mn, mx
-
-
-def verify(args: argparse.Namespace, port: int, confirmed: List[dict], inflight: List[dict],
-           result: dict) -> None:
-    """Per-batch + per-device + LAST verification over HTTP; fills result['verification']."""
-    t0 = time.time()
-    queries = 0
-    reasons: List[str] = []
-    missing_total = 0
-    duplicate_batches = 0
-    sum_mismatch_batches = 0
-    minmax_mismatch_batches = 0
-    unverified_batches = 0
-    per_device: List[dict] = []
-
-    def expected_value(dev_id: int, r: int) -> float:
-        return 100.0 + ((dev_id + r) % 250) * 0.25
-
-    # ---- per confirmed batch: one GROUP BY TIME(1m) curve gives COUNT and SUM
-    def verify_batch(rec: dict) -> dict:
-        dev_path = "%s.inv_%04d" % (args.device_prefix, rec["device_id"])
-        sql = (
-            "SELECT COUNT(power_kw) FROM %s WHERE time >= %d AND time <= %d GROUP BY TIME(1m)"
-            % (dev_path, rec["first_ts"], rec["last_ts"])
-        )
-        try:
-            points = query_curve(args.host, args.port, sql)
-        except Exception as exc:
-            # The batch could not be CHECKED (transport error). This is not data
-            # loss evidence -- the query never reached the server -- but the
-            # batch is unverified, which fails the verdict honestly.
-            return {"device_id": rec["device_id"], "seq": rec["seq"], "rows_expected": rec["rows"],
-                    "rows_queried": None, "sum_expected": rec["power_sum"], "sum_queried": None,
-                    "count_ok": False, "sum_ok": False, "min_ok": False, "max_ok": False,
-                    "query_error": type(exc).__name__}
-        count, total, mn, mx = curve_totals(points)
-        out = {"device_id": rec["device_id"], "seq": rec["seq"], "rows_expected": rec["rows"],
-               "rows_queried": count, "sum_expected": rec["power_sum"], "sum_queried": round(total, 6)}
-        tol = max(1e-6, 1e-9 * abs(rec["power_sum"]))
-        out["count_ok"] = count == rec["rows"]
-        out["sum_ok"] = abs(total - rec["power_sum"]) <= tol
-        out["min_ok"] = mn is not None and abs(mn - rec["power_min"]) <= 1e-9
-        out["max_ok"] = mx is not None and abs(mx - rec["power_max"]) <= 1e-9
-        return out
-
-    with ThreadPoolExecutor(max_workers=args.verify_concurrency) as pool:
-        batch_results = list(pool.map(verify_batch, confirmed))
-    queries += len(batch_results)
-    for br in batch_results:
-        if br.get("query_error"):
-            unverified_batches += 1
-            continue
-        if not br["count_ok"]:
-            if br["rows_queried"] > br["rows_expected"]:
-                duplicate_batches += 1
-            else:
-                missing_total += br["rows_expected"] - br["rows_queried"]
-        if not br["sum_ok"]:
-            sum_mismatch_batches += 1
-        if not (br["min_ok"] and br["max_ok"]):
-            minmax_mismatch_batches += 1
-
-    # ---- per device: whole-range count vs confirmed rows, LAST vs last batch
-    by_device: dict = {}
-    for rec in confirmed:
-        by_device.setdefault(rec["device_id"], []).append(rec)
-    inflight_by_device: dict = {}
-    for desc in inflight:
-        inflight_by_device.setdefault(desc["device_id"], []).append(desc)
-
-    for dev_id in sorted(by_device.keys()):
-        recs = sorted(by_device[dev_id], key=lambda r: r["first_ts"])
-        confirmed_rows = sum(r["rows"] for r in recs)
-        range_first = recs[0]["first_ts"]
-        range_last = max(r["last_ts"] for r in recs)
-        dev_path = "%s.inv_%04d" % (args.device_prefix, dev_id)
-        points = query_curve(args.host, args.port,
-                             "SELECT COUNT(power_kw) FROM %s WHERE time >= %d AND time <= %d GROUP BY TIME(1m)"
-                             % (dev_path, range_first, range_last))
-        count, _total, _mn, _mx = curve_totals(points)
-        queries += 1
-        in_flight_dev = inflight_by_device.get(dev_id, [])
-        extra = count - confirmed_rows
-        extra_allowed = len(in_flight_dev) * args.batch_rows
-        last_ts_expected = recs[-1]["last_ts"]
-        last_val_expected = expected_value(dev_id, args.batch_rows - 1)
-        last_ts, last_val = query_last(args.host, args.port, dev_path, "power_kw")
-        queries += 1
-        last_match = "MISMATCH"
-        last_explained_by = None
-        if last_ts is not None and last_val is not None and last_ts == last_ts_expected \
-                and abs(last_val - last_val_expected) <= 1e-9:
-            last_match = "exact"
-        else:
-            for desc in in_flight_dev:
-                its_last_ts = desc["first_ts"] + (desc["rows"] - 1) * args.step_ms
-                its_last_val = expected_value(desc["device_id"], desc["rows"] - 1)
-                if last_ts == its_last_ts and last_val is not None and abs(last_val - its_last_val) <= 1e-9:
-                    last_match = "in_flight"
-                    last_explained_by = {"seq": desc["seq"], "wid": desc["wid"]}
-                    break
-        dev_out = {
-            "device_id": dev_id,
-            "confirmed_batches": len(recs),
-            "confirmed_rows": confirmed_rows,
-            "queried_rows_in_confirmed_range": count,
-            "missing_rows": max(0, confirmed_rows - count),
-            "extra_rows": max(0, extra),
-            "extra_rows_allowed": extra_allowed,
-            "extra_within_inflight_allowance": extra <= extra_allowed,
-            "last_expected_ts": last_ts_expected,
-            "last_expected_value": last_val_expected,
-            "last_actual_ts": last_ts,
-            "last_actual_value": last_val,
-            "last_match": last_match,
-            "last_explained_by_inflight": last_explained_by,
-        }
-        per_device.append(dev_out)
-        if dev_out["missing_rows"] > 0:
-            reasons.append("device %d: %d confirmed row(s) missing" % (dev_id, dev_out["missing_rows"]))
-        if extra > extra_allowed:
-            reasons.append(
-                "device %d: %d extra row(s) exceed in-flight allowance %d" % (dev_id, extra, extra_allowed)
-            )
-        if last_match == "MISMATCH":
-            reasons.append(
-                "device %d: LAST mismatch (expected ts=%s val=%s, got ts=%s val=%s)"
-                % (dev_id, last_ts_expected, last_val_expected, last_ts, last_val)
-            )
-
-    inflight_landed = sum(1 for d in per_device if d["last_match"] == "in_flight")
-    if duplicate_batches:
-        reasons.append("%d confirmed batch(es) counted MORE rows than written (duplicate)" % duplicate_batches)
-    if missing_total:
-        reasons.append("%d confirmed row(s) missing in per-batch checks" % missing_total)
-    if sum_mismatch_batches:
-        reasons.append("%d confirmed batch(es) SUM mismatch" % sum_mismatch_batches)
-    if minmax_mismatch_batches:
-        reasons.append("%d confirmed batch(es) MIN/MAX mismatch" % minmax_mismatch_batches)
-    if unverified_batches:
-        reasons.append(
-            "%d confirmed batch(es) could not be verified (verification query transport error, e.g. " 
-            "the Windows loopback refusal phenomenon under investigation); data unproven, verdict FAIL" % unverified_batches
-        )
-
-    result["verification"] = {
-        "elapsed_sec": round(time.time() - t0, 2),
-        "queries": queries,
-        "per_device": per_device,
-        "missing_rows_total": missing_total,
-        "duplicate_batches": duplicate_batches,
-        "sum_mismatch_batches": sum_mismatch_batches,
-        "minmax_mismatch_batches": minmax_mismatch_batches,
-        "last_in_flight_explained_devices": inflight_landed,
-        "unverified_batches": unverified_batches,
-        "last_mismatch_devices": sum(1 for d in per_device if d["last_match"] == "MISMATCH"),
-        "count_semantics_note": (
-            "RexDB rollups only expose COUNT/SUM/MIN/MAX via GROUP BY TIME(...) curves; "
-            "per-batch checks use one GROUP BY TIME(1m) curve over the batch window: "
-            "count = sum(point.count), sum = sum(avg*count) over non-filled points "
-            "(fill policy defaults to NONE). Duplicate timestamps are deduplicated by "
-            "the engine (BTreeMap insert), so the warmup rows sharing timestamps with "
-            "batch 0 cannot inflate counts."
-        ),
+    The orchestrating process owns the multiprocessing machinery; on Windows its
+    own connect() calls were refused during a burst (WinError 10061) even though
+    the server was healthy and the identical burst from an independent process
+    succeeded. All verification HTTP traffic now originates from the fresh,
+    machinery-free child (scripts/kill9_verify_worker.py), so the burst behaves
+    exactly like any external client. Worker crash/timeout => FAIL ("data
+    unproven"), never silently skipped.
+    """
+    params = {
+        "host": args.host, "port": port, "device_prefix": args.device_prefix,
+        "batch_rows": args.batch_rows, "step_ms": args.step_ms,
+        "verify_concurrency": args.verify_concurrency,
+        "confirmed": confirmed, "inflight": inflight,
     }
-    result["verdict_reasons"] = reasons
+    params_path = os.path.join(args.out_dir, "verify_params.json")
+    out_path = os.path.join(args.out_dir, "verify_out.json")
+    with open(params_path, "w", encoding="utf-8") as f:
+        json.dump(params, f, ensure_ascii=False)
+    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "kill9_verify_worker.py")
+    cmd = [sys.executable, worker, "--params", params_path, "--out", out_path]
+    t0 = time.time()
+    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    try:
+        _out, err = proc.communicate(timeout=VERIFY_WORKER_TIMEOUT_SEC)
+        rc = proc.returncode
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        result["verification"] = None
+        result["verdict_reasons"].append(
+            "verification worker timed out after %ds; data unproven, verdict FAIL"
+            % int(VERIFY_WORKER_TIMEOUT_SEC)
+        )
+        return
+    if rc != 0 or not os.path.exists(out_path):
+        result["verification"] = None
+        result["verdict_reasons"].append(
+            "verification worker failed (rc=%s) after %.1fs: %s; data unproven, verdict FAIL"
+            % (rc, time.time() - t0, (err or "").strip()[-400:])
+        )
+        return
+    with open(out_path, "r", encoding="utf-8") as f:
+        worker_out = json.load(f)
+    v = worker_out["verification"]
+    v["worker_pid"] = proc.pid
+    v["worker_elapsed_sec"] = round(time.time() - t0, 2)
+    result["verification"] = v
+    result["verdict_reasons"].extend(worker_out.get("reasons", []))
 
 
 def main() -> int:
@@ -517,7 +364,7 @@ def main() -> int:
     parser.add_argument("--fields", type=int, default=6)
     parser.add_argument("--device-prefix", default="root.perf")
     parser.add_argument("--base-ts", type=int, default=bench.DEFAULT_BASE_TS_MS)
-    parser.add_argument("--log-path", default=None, help="Confirmed-batch JSONL log (default: <out-dir>/confirmed_batches.jsonl)")
+    parser.add_argument("--log-path", default=None, help="Prefix for per-writer confirmed-batch JSONL logs (<prefix>.w0, .w1, ...; default: <out-dir>/confirmed_batches.jsonl)")
     parser.add_argument("--result-json", default=None, help="Result JSON path (default: <out-dir>/kill9_result.json)")
     parser.add_argument("--verify-concurrency", type=int, default=8)
     parser.add_argument("--keep-data", action="store_true", help="Keep the data dir after the run")
@@ -525,10 +372,15 @@ def main() -> int:
 
     port = args.port if args.port is not None else free_port()
     os.makedirs(args.out_dir, exist_ok=True)
-    log_path = args.log_path or os.path.join(args.out_dir, "confirmed_batches.jsonl")
+    # Per-writer confirmed logs: several processes appending to ONE file race on
+    # Windows (append = seek-to-end per write) and overwrite each other's
+    # records; one file per writer is race-free by construction.
+    log_prefix = args.log_path or os.path.join(args.out_dir, "confirmed_batches.jsonl")
+    writer_log_paths = ["%s.w%d" % (log_prefix, wid) for wid in range(args.writers)]
     result_path = args.result_json or os.path.join(args.out_dir, "kill9_result.json")
-    if os.path.exists(log_path):
-        os.remove(log_path)  # one run per log file
+    for path in writer_log_paths:
+        if os.path.exists(path):
+            os.remove(path)  # one run per log file
 
     data_dir_is_fresh = not os.path.isdir(args.data_dir) or not os.listdir(args.data_dir)
 
@@ -598,6 +450,11 @@ def main() -> int:
 
         out_q = multiprocessing.Queue()
         stop_event = multiprocessing.Event()
+        # Shared kill epoch: the parent writes the wall-clock ms of the kill
+        # right before it kills; writers read it to classify in-flight
+        # requests. (A plain value inside `params` cannot work -- params is
+        # built before the writers start, so it can never carry the timestamp.)
+        kill_epoch_holder = multiprocessing.Value("q", 0)
         procs: List[multiprocessing.Process] = []
         collector_stop = __import__("threading").Event()
         collected: List[tuple] = []
@@ -619,9 +476,10 @@ def main() -> int:
         for wid in range(args.writers):
             params = {
                 "wid": wid, "host": args.host, "port": port, "stop_event": stop_event,
-                "log_path": log_path, "write_sec": args.write_sec, "devices": args.devices,
+                "log_path": writer_log_paths[wid], "write_sec": args.write_sec, "devices": args.devices,
                 "batch_rows": args.batch_rows, "step_ms": args.step_ms, "base_ts": args.base_ts,
                 "writers": args.writers, "device_prefix": args.device_prefix, "fields": args.fields,
+                "kill_epoch_holder": kill_epoch_holder,
             }
             procs.append(multiprocessing.Process(target=_kill9_writer_worker, args=(params, out_q)))
         t_write0 = time.time()
@@ -631,6 +489,7 @@ def main() -> int:
         # ---- phase 2: write for --write-sec, then kill WHILE still writing
         time.sleep(args.write_sec)
         kill_epoch_ms = int(time.time() * 1000)
+        kill_epoch_holder.value = kill_epoch_ms  # visible to writers BEFORE the kill lands
         result["kill_epoch_ms"] = kill_epoch_ms
         result["write_elapsed_sec"] = round(time.time() - t_write0, 2)
         result["platform_kill_signal"] = kill_server(srv)
@@ -661,15 +520,30 @@ def main() -> int:
                 "WARNING: %d writer process(es) did not report (terminated); their confirmed batches are still in the log" % missing_writers
             )
 
-        # Confirmed batches come from the fsynced log (source of truth), not from
-        # worker summaries: every line passed flush+fsync before being counted.
+        # Confirmed batches come from the fsynced per-writer logs (source of
+        # truth), not from worker summaries: every line passed flush+fsync
+        # before being counted. A line that fails to parse is NOT skipped
+        # silently -- it is counted and fails the verdict.
         confirmed: List[dict] = []
-        with open(log_path, "r", encoding="utf-8") as f:
-            for line in f:
-                line = line.strip()
-                if line:
-                    confirmed.append(json.loads(line))
+        corrupt_lines = 0
+        for path in writer_log_paths:
+            if not os.path.exists(path):
+                continue
+            with open(path, "r", encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        confirmed.append(json.loads(line))
+                    except ValueError:
+                        corrupt_lines += 1
         result["confirmed"] = {"batches": len(confirmed), "rows": sum(r["rows"] for r in confirmed)}
+        result["confirmed"]["log_files"] = writer_log_paths
+        if corrupt_lines:
+            result["verdict_reasons"].append(
+                "%d confirmed-log line(s) failed to parse (log corruption); verdict FAIL" % corrupt_lines
+            )
         inflight: List[dict] = []
         for res in write_results:
             inflight.extend(res["in_flight"])
@@ -695,21 +569,26 @@ def main() -> int:
             return 1
         result["restart"]["took_sec"] = round(time.time() - t_restart0, 2)
 
-        # ---- phase 4: verify
+        # ---- phase 4: verify (in an independent OS process, see module docstring)
         if not confirmed:
             result["verdict"] = "FAIL"
             result["verdict_reasons"].append("no confirmed batches at all: nothing to verify (writers never succeeded?)")
         else:
-            verify(args, port, confirmed, inflight, result)
+            run_verify_subprocess(args, port, confirmed, inflight, result)
             v = result["verification"]
-            hard_fail = (
-                v["missing_rows_total"] > 0 or v["duplicate_batches"] > 0
-                or v["sum_mismatch_batches"] > 0 or v["minmax_mismatch_batches"] > 0
-                or v["last_mismatch_devices"] > 0
-                or v["unverified_batches"] > 0
-                or any(not d["extra_within_inflight_allowance"] for d in v["per_device"])
-            )
-            result["verdict"] = "FAIL" if (hard_fail or result["verdict_reasons"]) else "PASS"
+            if v is None:
+                # Worker crash/timeout: the reason was already appended; the
+                # data stays unproven and the verdict stays honestly FAIL.
+                result["verdict"] = "FAIL"
+            else:
+                hard_fail = (
+                    v["missing_rows_total"] > 0 or v["duplicate_batches"] > 0
+                    or v["sum_mismatch_batches"] > 0 or v["minmax_mismatch_batches"] > 0
+                    or v["last_mismatch_devices"] > 0
+                    or v["unverified_batches"] > 0
+                    or any(not d["extra_within_inflight_allowance"] for d in v["per_device"])
+                )
+                result["verdict"] = "FAIL" if (hard_fail or result["verdict_reasons"]) else "PASS"
         if result["verdict"] == "PASS":
             result["verdict_reasons"] = []
     finally:
