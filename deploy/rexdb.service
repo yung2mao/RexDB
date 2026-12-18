@@ -26,8 +26,11 @@ ExecStart=/usr/local/bin/rexdb-server --config /etc/rexdb/rexdb.conf
 
 Restart=on-failure
 RestartSec=3s
-# Note: current rexdb-server stops via default SIGTERM handling and relies on
-# WAL crash-safe replay on restart (in-process SIGTERM drain/flush is planned).
+# rexdb-server performs an in-process graceful shutdown on SIGTERM/SIGINT:
+# the listener closes at once and in-flight requests drain within an 8s grace
+# period (a second signal exits immediately), then the normal flush/close
+# sequence runs. If shutdown exceeds TimeoutStopSec, systemd SIGKILLs the
+# process; already-acknowledged writes remain safe via WAL replay on restart.
 KillSignal=SIGTERM
 TimeoutStopSec=30s
 
