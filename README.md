@@ -16,6 +16,8 @@ RexDB 是一个面向边缘计算与工业物联网 / 新能源场景的**原生
 
 ### 1. 源码构建
 
+> 工具链要求：`rustc` 1.85 及以上（workspace `rust-version = 1.85`，各 crate 继承声明，cargo 会拒绝更旧的工具链）。
+
 ```bash
 cargo build --release -p rexdb-server
 # 产物位于 ./target/release/rexdb-server (Windows 为 rexdb-server.exe)
@@ -31,6 +33,8 @@ cargo build --release -p rexdb-server
 ./target/release/rexdb-server --config rexdb.conf.example
 ```
 
+> CLI 严格解析：未知参数、`--key=value` 写法或参数缺少取值都会在启动时直接报错（stderr 输出 `rexdb-server: <原因>`）并以退出码 `2` 退出，不会触碰数据目录；`--help` 与 `--version` 随时可用（输出后以退出码 `0` 退出）。
+
 健康检查（即使开启 `--auth`，`GET /health` 也无需认证）：
 
 ```bash
@@ -42,6 +46,8 @@ curl -s 127.0.0.1:6655/health
 ### 3. 创建管理员与读写用户（启用 `--auth` 时）
 
 HTTP 认证采用 **HTTP Basic Auth**（请求头 `Authorization: Basic <base64(user:pass)>`，在 `curl` 中使用 `-u 'user:pass'`）。`rexdb-server user` 子命令支持 `create-role` / `grant` / `create-user` / `grant-role`；权限级别支持 `read|write|delete|admin`，作用域支持 `global`（或 `*`）、`path:<prefix>`、`table:<name>`、`tag:<table>:<key>=<val>`。
+
+报错行为（均以退出码 `1` 退出）：没有 `revoke-role` 子命令（撤销角色未实现，误用会得到 Usage 报错）；`set-password`（重置密码）未实现，同样只回 Usage；`create-user` 遇到已存在用户直接报错退出（`user already exists: <名字>`），不覆盖原密码与角色。
 
 ```bash
 # 创建管理员角色并授予全局 Admin 权限
@@ -78,7 +84,7 @@ curl -s -X POST 127.0.0.1:6655/api/v1/query \
 # 查询 15 分钟均值曲线（支持 1m|5m|15m|1h 与 FILL(LINEAR|PREVIOUS|ZERO|NONE)）
 curl -s -X POST 127.0.0.1:6655/api/v1/query \
   -d 'SELECT AVG(power_kw) FROM root.plant01.`inv@01` WHERE time >= 1765814400000 AND time <= 1765821600000 GROUP BY TIME(15m) FILL(LINEAR)'
-# 示例响应：{"type":"curve","points":[{"bucket_ts":1765814400000,"count":2,"min":125.6,"max":132.4,"avg":129,"is_filled":false},...]}
+# 示例响应：{"type":"curve","points":[{"bucket_ts":1765814400000,"count":2,"min":125.6,"max":132.4,"avg":129,"is_filled":false,"sum":258,"first":125.6,"last":132.4,"first_ts":1765814400000,"last_ts":1765814460000},...]}
 
 # 查询积分电量（kWh）
 curl -s -X POST 127.0.0.1:6655/api/v1/query \
@@ -93,6 +99,10 @@ curl -s -X POST 127.0.0.1:6655/api/v1/query \
 ```bash
 # 运行指标 / Schema / 活跃 .rxf 文件列表
 # 注意：开启 --auth 时，这三个全局观测接口需要全局 Read（read global）或 Admin 权限（仅路径级读权限会返回 403）
+# /api/v1/metrics 除内存/WAL/磁盘/水位等原有指标外，还包含：
+#   compaction_total、compaction_failed_total、compaction_last_duration_ms、compaction_last_status（"ok"/"failed"/"never"）、compaction_last_error（无失败为 null）
+#   requests_total、requests_failed_total（按 write_ilp / query_last / query_rollup / query_range / query_other / admin / other 拆分；
+#   仅响应状态码 ≥500 或连接提前断开计为失败，4xx 只计入总数不计入失败）
 curl -s 127.0.0.1:6655/api/v1/metrics
 curl -s 127.0.0.1:6655/api/v1/schema
 curl -s 127.0.0.1:6655/api/v1/files
@@ -102,10 +112,14 @@ curl -s -X POST 127.0.0.1:6655/api/v1/admin/flush
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/compact
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/verify
 
-# 设置 TTL 并立即触发回收（参数必须放在 POST 请求体中，支持 & / \n / ; 分隔；不要放在 URL 查询参数中）
+# 设置 TTL 并立即触发回收。参数可放在 POST 请求体（支持 & / \n / ; 分隔）或 URL 查询参数中，同名时请求体覆盖查询参数；任一参数非法则整个请求返回 400，不做部分更新
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/ttl \
   -d 'global_ttl_ms=2592000000&reclaim=true'
 # 示例响应：{"status":"ok","updated":true,"reclaimed":true,"files_dropped":0,"files_compacted":0,"rows_purged":0,"watermarks_updated":0}
+# 参数校验细节：
+#   reclaim 仅接受 1/true/yes/0/false/no（大小写不敏感），其他值返回 400；
+#   table_ttl_ms、device_ttl_ms、now_ms 为负数返回 400；
+#   global_ttl_ms = 0（或 none，大小写不敏感）仍表示清除全局 TTL。
 
 # 离线完整性校验（检查 schema.wal、Data WAL、MANIFEST、auth.wal 与所有 .rxf CRC32；仅接受 --data-dir）
 ./target/release/rexdb-server repair --data-dir ./rexdb_data
@@ -132,7 +146,7 @@ curl -s -X POST 127.0.0.1:6655/api/v1/admin/ttl \
 | `max_memory_mb` | `--max-memory-mb <mb>` | — | `256` | 硬内存预算上限（MB），驱动 75% / 90% / 95% 三档背压 |
 | `auth` | `--auth` | — | `false` | 启用 HTTP Basic + RBAC/ACL（注：暂无 `--no-auth` 反向 CLI 标志） |
 | `console` | `--console` / `--no-console` | `REXDB_CONSOLE`（`1`/`true`/`yes`/`on`） | `false` | 开启内置 Web Console（`GET /`、`/index.html`、`/console`）；配置文件中的 `console` 优先级高于环境变量 |
-| `max_rps_per_tenant` | `--max-rps-per-tenant <n>` | — | 不限（未设置） | 每租户（认证用户名，未开启 `--auth` 时为 `"anonymous"`）每秒请求上限，超限返回 HTTP `429`；禁用请注释或省略（勿设为 `0`） |
+| `max_rps_per_tenant` | `--max-rps-per-tenant <n>` | — | 不限（未设置） | 每租户（认证用户名，未开启 `--auth` 时为 `"anonymous"`）每秒请求上限，超限返回 HTTP `429`；禁用请注释或省略；设为 `0` 会在启动时直接报错拒绝（退出码 `2`） |
 | `compact_interval_secs` | `--compact-interval-secs <s>` | — | `60` | 后台定时 Compaction 周期（秒），设为 `0` 关闭 |
 | `ttl_reclaim_interval_secs` | `--ttl-reclaim-interval-secs <s>` | — | `0`（关闭） | 后台定时 TTL 回收周期（秒），设为 `0` 关闭 |
 | `global_ttl_ms` | `--global-ttl-ms <ms>` | — | 无（不启用） | 全局数据保留时长（毫秒，例如 30 天 = `2592000000`） |
@@ -217,7 +231,7 @@ sudo systemctl status rexdb --no-pager
 curl -s 127.0.0.1:6655/health
 ```
 
-> 资源与停机说明：`deploy/rexdb.service` 默认配置 `LimitNOFILE=65536`、`MemoryHigh=320M`、`MemoryMax=384M`（与 `max_memory_mb = 256` 配套，确保引擎内部三档背压先于 cgroup OOM 触发；若调大 `max_memory_mb` 请同步提高 `MemoryHigh`/`MemoryMax`）。服务单元使用 `KillSignal=SIGTERM` 停止进程；当前版本 `rexdb-server` 尚未注册进程内 `SIGTERM` 排空与退出前主动刷盘处理，停机时由操作系统默认终止进程，已提交写入依靠 GroupCommit WAL 在下次启动时自动恢复。
+> 资源与停机说明：`deploy/rexdb.service` 默认配置 `LimitNOFILE=65536`、`MemoryHigh=320M`、`MemoryMax=384M`（与 `max_memory_mb = 256` 配套，确保引擎内部三档背压先于 cgroup OOM 触发；若调大 `max_memory_mb` 请同步提高 `MemoryHigh`/`MemoryMax`）。服务单元使用 `KillSignal=SIGTERM` 停止进程；`rexdb-server`（Linux/Unix）已注册 `SIGTERM`/`SIGINT` 优雅停机：收到信号即关闭监听并排空在途请求，排空完毕或宽限期（8 秒）结束、或宽限期内再次收到信号时结束停机流程，完成刷盘/关闭序列后以退出码 `0` 退出（服务单元 `TimeoutStopSec=30s` 大于宽限期，正常停机不会触发强杀）；极端情况下未刷盘写入仍依靠 GroupCommit WAL 在下次启动时自动恢复。
 
 ## 基准测试参考
 

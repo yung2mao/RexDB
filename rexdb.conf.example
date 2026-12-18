@@ -10,7 +10,7 @@ max_memory_mb = 256
 
 # Security & Rate Limiting
 auth = false
-# Leave max_rps_per_tenant commented out to disable rate limiting; do not set it to 0
+# Leave max_rps_per_tenant commented out to disable rate limiting; setting it to 0 makes startup fail with an error
 # max_rps_per_tenant = 100
 
 # Built-in Web Console (disabled by default for minimal attack surface)
