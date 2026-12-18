@@ -1201,12 +1201,44 @@ fn extract_sql_acl_target(sql: &str) -> Result<(Privilege, String)> {
     let from_idx = upper
         .find(" FROM ")
         .ok_or_else(|| RexError::InvalidArgument("SQL missing FROM clause".into()))?;
-    let after_from = cleaned[from_idx + 6..].trim();
-    let target = after_from
-        .split_whitespace()
-        .next()
+    let after_from = cleaned[from_idx + 6..].trim_start();
+    let target = scan_sql_target(after_from)
         .ok_or_else(|| RexError::InvalidArgument("SQL missing target device".into()))?;
     Ok((priv_req, target.to_string()))
+}
+
+/// Lexes the device path that follows FROM (H5): whitespace inside backtick
+/// quoted segments belongs to the path, so `` root.plant01.`inv 01` `` is
+/// extracted whole instead of being truncated at the first space. Scanning
+/// stops at the first whitespace outside backticks. An unterminated backtick
+/// takes the entire remainder as the target — the authorization decision can
+/// then only deny (or match a genuinely broader rule), never allow by
+/// truncation.
+fn scan_sql_target(s: &str) -> Option<&str> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    let mut end = 0usize;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'`' => match s[i + 1..].find('`') {
+                Some(off) => {
+                    i += 1 + off + 1;
+                    end = i;
+                }
+                None => return Some(s),
+            },
+            c if c.is_ascii_whitespace() => break,
+            _ => {
+                i += 1;
+                end = i;
+            }
+        }
+    }
+    if end == 0 {
+        None
+    } else {
+        Some(&s[..end])
+    }
 }
 
 fn query_result_to_json(res: &QueryResult) -> String {
@@ -1244,5 +1276,54 @@ fn query_result_to_json(res: &QueryResult) -> String {
                 items.join(",")
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_h5_sql_acl_target_backtick_paths() {
+        // Backtick segment with a space must be extracted whole.
+        let (priv_req, target) =
+            extract_sql_acl_target("SELECT LAST(power_kw) FROM root.plant01.`inv 01`").unwrap();
+        assert!(matches!(priv_req, Privilege::Read));
+        assert_eq!(target, "root.plant01.`inv 01`");
+
+        // With a trailing WHERE clause
+        let (_, target) = extract_sql_acl_target(
+            "SELECT LAST(power_kw) FROM root.plant01.`inv 01` WHERE time >= 100 AND time <= 200",
+        )
+        .unwrap();
+        assert_eq!(target, "root.plant01.`inv 01`");
+
+        // Multiple backtick segments and mixed unquoted segments
+        let (_, target) =
+            extract_sql_acl_target("SELECT AVG(x) FROM root.`plant 01`.inv02 WHERE time >= 1")
+                .unwrap();
+        assert_eq!(target, "root.`plant 01`.inv02");
+
+        // DELETE targets use the Delete privilege
+        let (priv_req, target) =
+            extract_sql_acl_target("DELETE FROM root.plant01.`inv 01` WHERE time >= 1 AND time <= 2")
+                .unwrap();
+        assert!(matches!(priv_req, Privilege::Delete));
+        assert_eq!(target, "root.plant01.`inv 01`");
+
+        // Plain unquoted paths behave exactly as before
+        let (_, target) = extract_sql_acl_target("SELECT LAST(x) FROM root.a.b").unwrap();
+        assert_eq!(target, "root.a.b");
+
+        // Unterminated backtick: the whole remainder becomes the target
+        // (authorization can then only deny, never allow via truncation).
+        let (_, target) =
+            extract_sql_acl_target("SELECT LAST(x) FROM root.plant01.`inv 01 WHERE time >= 1")
+                .unwrap();
+        assert_eq!(target, "root.plant01.`inv 01 WHERE time >= 1");
+
+        // Missing target after FROM is an error
+        assert!(extract_sql_acl_target("SELECT LAST(x) FROM   ").is_err());
+        assert!(extract_sql_acl_target("SELECT LAST(x)").is_err());
     }
 }

@@ -11,6 +11,8 @@ pub use server::{RexServer, ServerConfig, ServerHandle};
 mod tests {
     use super::*;
     use crate::http::base64_encode;
+    use rexdb_common::{ColumnSchema, DataType};
+    use rexdb_file::ColumnData;
     use rexdb_schema::{AclRule, AclScope, AuthStore, Privilege};
     use rexdb_storage::{EngineConfig, RexEngine};
     use std::fs;
@@ -666,6 +668,82 @@ mod tests {
         assert_eq!(cfg.ttl_reclaim_interval_secs, Some(300));
         assert_eq!(cfg.global_ttl_ms, Some(86_400_000));
         assert!(parse_config_str("unknown_key = 1").is_err());
+    }
+
+    #[test]
+    fn test_h5_acl_target_not_truncated_at_backtick_whitespace() {
+        let dir = std::env::temp_dir().join("rexdb_h5_acl_backtick");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let dev = "root.plant01.`inv 01`";
+
+        // Seed one point so an authorized query has something to return.
+        let base: i64 = 1_765_814_400_000;
+        let tpl = engine
+            .register_template(
+                "plant_tpl",
+                vec![ColumnSchema::new(0, "power_kw", DataType::Float64)],
+            )
+            .unwrap();
+        engine.register_device(1, tpl, dev).unwrap();
+        engine
+            .write_batch(dev, vec![base], vec![(0, ColumnData::Float64(vec![7.5]))])
+            .unwrap();
+
+        // Role granted on the *truncated* target must NOT authorize the full path.
+        auth.create_role("truncated_reader").unwrap();
+        auth.grant_rule(
+            "truncated_reader",
+            AclRule {
+                scope: AclScope::PathPrefix("root.plant01.`inv".into()),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("trunc", "truncpass").unwrap();
+        auth.grant_role("trunc", "truncated_reader").unwrap();
+
+        // Role granted on the full path (via plant prefix) authorizes it.
+        auth.create_role("plant_reader").unwrap();
+        auth.grant_rule(
+            "plant_reader",
+            AclRule {
+                scope: AclScope::PathPrefix("root.plant01".into()),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("full", "fullpass").unwrap();
+        auth.grant_role("full", "plant_reader").unwrap();
+
+        let handle = RexServer::new(
+            engine,
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                auth_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let sql = format!("SELECT LAST(power_kw) FROM {dev}");
+
+        // The truncated-scope user must get 403, not an accidental 200.
+        let (code, body) = send_http(addr, "POST", "/api/v1/query", Some(("trunc", "truncpass")), &sql);
+        assert_eq!(code, 403, "truncated-scope user must be denied: body={body}");
+
+        // The user whose rule covers the complete target gets 200 and the data.
+        let (code, body) = send_http(addr, "POST", "/api/v1/query", Some(("full", "fullpass")), &sql);
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains("7.5"), "body={body}");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
