@@ -227,6 +227,13 @@ impl AuthStore {
 
     pub fn create_user(&self, username: impl Into<String>, password: &str) -> Result<()> {
         let username = username.into();
+        // H6: creating over an existing user used to wipe their password and
+        // roles; it must fail instead.
+        if self.snapshot.read().unwrap().users.contains_key(&username) {
+            return Err(RexError::InvalidArgument(format!(
+                "user already exists: {username}"
+            )));
+        }
         let salt = generate_random_pbkdf2_salt();
         let hash = hash_password(&salt, password);
         let mut payload = Vec::new();
@@ -237,10 +244,26 @@ impl AuthStore {
     }
 
     pub fn grant_role(&self, username: &str, role_name: &str) -> Result<()> {
+        // H6: granting a role to a missing user used to write a WAL record
+        // that silently matched nobody; it must fail instead.
+        if !self.snapshot.read().unwrap().users.contains_key(username) {
+            return Err(RexError::InvalidArgument(format!(
+                "user not found: {username}"
+            )));
+        }
         let mut payload = Vec::new();
         write_str(&mut payload, username);
         write_str(&mut payload, role_name);
         self.append_and_apply(REC_GRANT_ROLE, &payload)
+    }
+
+    /// Whether `username` currently exists in the store.
+    pub fn user_exists(&self, username: &str) -> bool {
+        self.snapshot
+            .read()
+            .unwrap()
+            .users
+            .contains_key(username)
     }
 
     pub fn set_user_disabled(&self, username: &str, disabled: bool) -> Result<()> {
@@ -727,6 +750,59 @@ mod tests {
         assert!(recovered.authorize(&sess, Privilege::Read, "root.st01.inv99").is_ok());
         recovered.set_user_disabled("alice", true).unwrap();
         assert!(recovered.authenticate("alice", "s3cr3t!").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_h6_user_management_rejects_missing_and_duplicate_users() {
+        let dir = std::env::temp_dir().join("rexdb_h6_user_mgmt");
+        let _ = fs::remove_dir_all(&dir);
+
+        let auth = AuthStore::open(&dir).unwrap();
+        auth.create_role("reader").unwrap();
+
+        // grant-role on a missing user fails without writing anything.
+        let err = auth.grant_role("ghost", "reader").unwrap_err().to_string();
+        assert!(err.contains("user not found: ghost"), "err={err}");
+
+        auth.create_user("alice", "pw-original").unwrap();
+        auth.grant_role("alice", "reader").unwrap();
+
+        // Re-creating the same user fails and leaves password + roles intact.
+        let err = auth
+            .create_user("alice", "pw-invasive")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("user already exists: alice"), "err={err}");
+
+        assert!(auth.user_exists("alice"));
+        assert!(!auth.user_exists("ghost"));
+
+        // Existing credentials still authenticate; the invasive password does not.
+        auth.authenticate("alice", "pw-original").unwrap();
+        assert!(auth.authenticate("alice", "pw-invasive").is_err());
+
+        // Roles survived the failed re-create.
+        let sess = auth.authenticate("alice", "pw-original").unwrap();
+        assert_eq!(sess.roles, vec!["reader".to_string()]);
+
+        // Same guarantees after reopening from auth.wal.
+        drop(auth);
+        let reopened = AuthStore::open(&dir).unwrap();
+        assert!(reopened.user_exists("alice"));
+        let sess = reopened.authenticate("alice", "pw-original").unwrap();
+        assert_eq!(sess.roles, vec!["reader".to_string()]);
+        assert!(reopened
+            .create_user("alice", "x")
+            .unwrap_err()
+            .to_string()
+            .contains("user already exists: alice"));
+        assert!(reopened
+            .grant_role("ghost", "reader")
+            .unwrap_err()
+            .to_string()
+            .contains("user not found: ghost"));
 
         let _ = fs::remove_dir_all(&dir);
     }

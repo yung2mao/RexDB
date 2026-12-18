@@ -144,22 +144,34 @@ fn run_user_cli(data_dir: &Path, pos: &[String]) {
 
     let pos: Vec<&str> = pos.iter().map(|s| s.as_str()).collect();
     let res: Result<String, String> = match pos.as_slice() {
-        ["create-user", user, pass] => auth
-            .create_user(*user, pass)
-            .map(|_| format!(r#"{{"status":"ok","action":"create-user","user":"{user}"}}"#))
-            .map_err(|e| e.to_string()),
+        ["create-user", user, pass] => {
+            // H6: refuse to overwrite an existing user (spec stderr + exit 1).
+            if auth.user_exists(user) {
+                eprintln!("user already exists: {user}");
+                process::exit(1);
+            }
+            auth.create_user(*user, pass)
+                .map(|_| format!(r#"{{"status":"ok","action":"create-user","user":"{user}"}}"#))
+                .map_err(|e| e.to_string())
+        }
         ["create-role", role] => auth
             .create_role(*role)
             .map(|_| format!(r#"{{"status":"ok","action":"create-role","role":"{role}"}}"#))
             .map_err(|e| e.to_string()),
-        ["grant-role", user, role] => auth
-            .grant_role(user, role)
-            .map(|_| {
-                format!(
-                    r#"{{"status":"ok","action":"grant-role","user":"{user}","role":"{role}"}}"#
-                )
-            })
-            .map_err(|e| e.to_string()),
+        ["grant-role", user, role] => {
+            // H6: a role for a missing user must fail loudly (spec stderr + exit 1).
+            if !auth.user_exists(user) {
+                eprintln!("user not found: {user}");
+                process::exit(1);
+            }
+            auth.grant_role(user, role)
+                .map(|_| {
+                    format!(
+                        r#"{{"status":"ok","action":"grant-role","user":"{user}","role":"{role}"}}"#
+                    )
+                })
+                .map_err(|e| e.to_string())
+        }
         ["grant", role, priv_str, scope_str] => {
             let privilege = match parse_privilege(priv_str) {
                 Ok(p) => p,
