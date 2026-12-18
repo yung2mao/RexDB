@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod config;
 pub mod http;
 pub mod ilp;
@@ -10,6 +11,8 @@ pub use server::{RexServer, ServerConfig, ServerHandle};
 mod tests {
     use super::*;
     use crate::http::base64_encode;
+    use rexdb_common::{ColumnSchema, DataType};
+    use rexdb_file::ColumnData;
     use rexdb_schema::{AclRule, AclScope, AuthStore, Privilege};
     use rexdb_storage::{EngineConfig, RexEngine};
     use std::fs;
@@ -665,6 +668,435 @@ mod tests {
         assert_eq!(cfg.ttl_reclaim_interval_secs, Some(300));
         assert_eq!(cfg.global_ttl_ms, Some(86_400_000));
         assert!(parse_config_str("unknown_key = 1").is_err());
+    }
+
+    #[test]
+    fn test_h10_request_counters_per_route_category() {
+        let dir = std::env::temp_dir().join("rexdb_h10_request_counters");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+
+        // alice: write-only on root.st01 (so an admin call is a 403 and a
+        // read query is a 403, both counted as non-failures).
+        auth.create_role("st01_writer").unwrap();
+        auth.grant_rule(
+            "st01_writer",
+            AclRule {
+                scope: AclScope::PathPrefix("root.st01".into()),
+                privilege: Privilege::Write,
+            },
+        )
+        .unwrap();
+        auth.create_user("alice", "passA").unwrap();
+        auth.grant_role("alice", "st01_writer").unwrap();
+        auth.create_role("superadmin").unwrap();
+        auth.grant_rule(
+            "superadmin",
+            AclRule {
+                scope: AclScope::Global,
+                privilege: Privilege::Admin,
+            },
+        )
+        .unwrap();
+        auth.create_user("root", "rootpass").unwrap();
+        auth.grant_role("root", "superadmin").unwrap();
+
+        let handle = RexServer::new(
+            engine,
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                auth_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let base: i64 = 1_765_814_400_000;
+
+        // write_ilp: 200
+        let ilp = format!("root.st01.inv01 power_kw=11.5 {}\n", base + 1_000);
+        assert_eq!(
+            send_http(addr, "POST", "/api/v1/write/ilp", Some(("alice", "passA")), &ilp).0,
+            200
+        );
+
+        // query_last: 200
+        let (code, _) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            Some(("root", "rootpass")),
+            "SELECT LAST(power_kw) FROM root.st01.inv01",
+        );
+        assert_eq!(code, 200);
+
+        // query_rollup: 200
+        let rollup = format!(
+            "SELECT AVG(power_kw) FROM root.st01.inv01 WHERE time >= {base} AND time <= {} GROUP BY TIME(15m)",
+            base + 3_600_000
+        );
+        let (code, _) = send_http(addr, "POST", "/api/v1/query", Some(("root", "rootpass")), &rollup);
+        assert_eq!(code, 200);
+
+        // query_range (INTEGRAL): 200
+        let integral = format!(
+            "SELECT INTEGRAL(power_kw) FROM root.st01.inv01 WHERE time >= {base} AND time <= {}",
+            base + 3_600_000
+        );
+        let (code, _) = send_http(addr, "POST", "/api/v1/query", Some(("root", "rootpass")), &integral);
+        assert_eq!(code, 200);
+
+        // query_last again, this time a 403 (counts in total, not failed)
+        let (code, _) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            Some(("alice", "passA")),
+            "SELECT LAST(power_kw) FROM root.st01.inv01",
+        );
+        assert_eq!(code, 403);
+
+        // admin: 403 for the write-only tenant
+        let (code, _) = send_http(addr, "POST", "/api/v1/admin/compact", Some(("alice", "passA")), "");
+        assert_eq!(code, 403);
+
+        // admin: 500 (unix only — flush fails after the data dir is removed;
+        // on Windows open files block removal so this step is skipped there)
+        #[cfg(unix)]
+        {
+            let data_dir = std::env::temp_dir().join("rexdb_h10_request_counters");
+            std::fs::remove_dir_all(&data_dir).unwrap();
+            let (code, _) = send_http(addr, "POST", "/api/v1/admin/flush", Some(("root", "rootpass")), "");
+            assert_eq!(code, 500, "flush into a removed data dir must fail");
+        }
+
+        // other: /health 200
+        assert_eq!(send_http(addr, "GET", "/health", None, "").0, 200);
+
+        // metrics snapshot; the metrics request itself is not included
+        // because its counter is recorded only after the body was rendered.
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", Some(("root", "rootpass")), "");
+        assert_eq!(code, 200);
+
+        // 4xx requests are totals-only; only the 5xx is a failure.
+        let (total_obj, failed_obj) = if cfg!(unix) {
+            (
+                r#""requests_total":{"total":8,"write_ilp":1,"query_last":2,"query_rollup":1,"query_range":1,"query_other":0,"admin":2,"other":1}"#,
+                r#""requests_failed_total":{"total":1,"write_ilp":0,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":1,"other":0}"#,
+            )
+        } else {
+            (
+                r#""requests_total":{"total":7,"write_ilp":1,"query_last":2,"query_rollup":1,"query_range":1,"query_other":0,"admin":1,"other":1}"#,
+                r#""requests_failed_total":{"total":0,"write_ilp":0,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":0,"other":0}"#,
+            )
+        };
+        assert!(
+            metrics.contains(total_obj),
+            "requests_total mismatch:\n{metrics}\nexpected to contain:\n{total_obj}"
+        );
+        assert!(
+            metrics.contains(failed_obj),
+            "requests_failed_total mismatch:\n{metrics}\nexpected to contain:\n{failed_obj}"
+        );
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_h9_metrics_expose_background_compaction_telemetry() {
+        let dir = std::env::temp_dir().join("rexdb_h9_compaction_metrics");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                compact_interval_secs: Some(1),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        // Before the background thread ran, the metrics report "never".
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", None, "");
+        assert_eq!(code, 200);
+        assert!(metrics.contains(r#""compaction_last_status":"never""#), "metrics={metrics}");
+        assert!(metrics.contains(r#""compaction_total":0"#), "metrics={metrics}");
+
+        // Flush two files in the same partition; the 1s background scheduler
+        // compacts them into one and the telemetry must reflect the attempt.
+        let base_ts: i64 = 1_765_814_400_000;
+        let p1 = format!("root.h9.dev power_kw=10.0 {}\n", base_ts + 1_000);
+        let p2 = format!("root.h9.dev power_kw=20.0 {}\n", base_ts + 60_000);
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &p1).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &p2).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(engine.active_file_count(), 2);
+
+        for _ in 0..50 {
+            if engine.active_file_count() == 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(engine.active_file_count(), 1, "background compaction must merge 2 -> 1");
+
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", None, "");
+        assert_eq!(code, 200);
+        assert!(metrics.contains(r#""compaction_last_status":"ok""#), "metrics={metrics}");
+        assert!(
+            metrics.contains(r#""compaction_total":1"#) || metrics.contains(r#""compaction_total":2"#),
+            "metrics={metrics}"
+        );
+        assert!(metrics.contains(r#""compaction_failed_total":0"#), "metrics={metrics}");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_h7_curve_json_exposes_sum_first_last_and_timestamps() {
+        let dir = std::env::temp_dir().join("rexdb_h7_curve_json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let base: i64 = 1_765_814_400_000;
+        let b15 = 900_000i64;
+        // Bucket 0: two points (10, 30) -> sum=40 first=10 last=30.
+        // Bucket 1 left empty, then filled via FILL(LINEAR) -> new fields null.
+        let ilp = format!(
+            "root.h7.dev power_kw=10.0 {}\nroot.h7.dev power_kw=30.0 {}\n",
+            base + 5_000,
+            base + 2 * b15 + 5_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/write/ilp", None, &ilp);
+        assert_eq!(code, 200, "body={body}");
+
+        // SUM over the range with linear fill: middle bucket is gap-filled.
+        let sql = format!(
+            "SELECT SUM(power_kw) FROM root.h7.dev WHERE time >= {} AND time <= {} GROUP BY TIME(15m) FILL(LINEAR)",
+            base,
+            base + 2 * b15 + 10_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/query", None, &sql);
+        assert_eq!(code, 200, "body={body}");
+
+        // Real bucket carries the full aggregate set.
+        let real_bucket = format!(
+            r#"{{"bucket_ts":{},"count":1,"min":10,"max":10,"avg":10,"is_filled":false,"sum":10,"first":10,"last":10,"first_ts":{},"last_ts":{}}}"#,
+            base,
+            base + 5_000,
+            base + 5_000
+        );
+        assert!(
+            body.contains(&real_bucket),
+            "real bucket JSON mismatch:\n{body}\nexpected to contain:\n{real_bucket}"
+        );
+
+        // Gap-filled buckets have no data points: new fields must be null.
+        assert!(body.contains(r#""sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null"#), "body={body}");
+
+        // Existing LAST responses are untouched.
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            "SELECT LAST(power_kw) FROM root.h7.dev",
+        );
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains(r#"{"type":"last","timestamp":"#), "body={body}");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_h5_acl_target_not_truncated_at_backtick_whitespace() {
+        let dir = std::env::temp_dir().join("rexdb_h5_acl_backtick");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let dev = "root.plant01.`inv 01`";
+
+        // Seed one point so an authorized query has something to return.
+        let base: i64 = 1_765_814_400_000;
+        let tpl = engine
+            .register_template(
+                "plant_tpl",
+                vec![ColumnSchema::new(0, "power_kw", DataType::Float64)],
+            )
+            .unwrap();
+        engine.register_device(1, tpl, dev).unwrap();
+        engine
+            .write_batch(dev, vec![base], vec![(0, ColumnData::Float64(vec![7.5]))])
+            .unwrap();
+
+        // Role granted on the *truncated* target must NOT authorize the full path.
+        auth.create_role("truncated_reader").unwrap();
+        auth.grant_rule(
+            "truncated_reader",
+            AclRule {
+                scope: AclScope::PathPrefix("root.plant01.`inv".into()),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("trunc", "truncpass").unwrap();
+        auth.grant_role("trunc", "truncated_reader").unwrap();
+
+        // Role granted on the full path (via plant prefix) authorizes it.
+        auth.create_role("plant_reader").unwrap();
+        auth.grant_rule(
+            "plant_reader",
+            AclRule {
+                scope: AclScope::PathPrefix("root.plant01".into()),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("full", "fullpass").unwrap();
+        auth.grant_role("full", "plant_reader").unwrap();
+
+        let handle = RexServer::new(
+            engine,
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                auth_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let sql = format!("SELECT LAST(power_kw) FROM {dev}");
+
+        // The truncated-scope user must get 403, not an accidental 200.
+        let (code, body) = send_http(addr, "POST", "/api/v1/query", Some(("trunc", "truncpass")), &sql);
+        assert_eq!(code, 403, "truncated-scope user must be denied: body={body}");
+
+        // The user whose rule covers the complete target gets 200 and the data.
+        let (code, body) = send_http(addr, "POST", "/api/v1/query", Some(("full", "fullpass")), &sql);
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains("7.5"), "body={body}");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_h3_admin_ttl_param_validation() {
+        let dir = std::env::temp_dir().join("rexdb_h3_ttl_validation");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+        let ttl = || engine.ttl_policy_snapshot().global_ttl_ms;
+
+        // Empty body and no query params -> 400 missing_ttl_params, nothing applied
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "");
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains("missing_ttl_params"), "body={body}");
+        assert_eq!(ttl(), None);
+
+        // Non-numeric value -> invalid_ttl_param naming the parameter
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "global_ttl_ms=abc");
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains(r#""error":"invalid_ttl_param""#), "body={body}");
+        assert!(body.contains(r#""param":"global_ttl_ms""#), "body={body}");
+        assert_eq!(ttl(), None);
+
+        // Negative numeric values are invalid
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "table_ttl_ms=-5");
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains(r#""param":"table_ttl_ms""#), "body={body}");
+
+        // Partially valid + partially invalid -> rejected as a whole, no partial update
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/admin/ttl",
+            None,
+            "global_ttl_ms=60000\nreclaim=banana",
+        );
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains(r#""param":"reclaim""#), "body={body}");
+        assert_eq!(ttl(), None, "rejected request must not change TTL");
+
+        // Query string works on its own
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/admin/ttl?global_ttl_ms=11111",
+            None,
+            "",
+        );
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains(r#""status":"ok""#) && body.contains(r#""updated":true"#));
+        assert_eq!(ttl(), Some(11111));
+
+        // Body wins when the same parameter appears in both
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/admin/ttl?global_ttl_ms=99999",
+            None,
+            "global_ttl_ms=22222",
+        );
+        assert_eq!(code, 200, "body={body}");
+        assert_eq!(ttl(), Some(22222), "body parameter must override query");
+
+        // Legal request keeps the documented response shape
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "reclaim=false");
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains(r#""status":"ok""#) && body.contains(r#""reclaimed":false"#));
+
+        // 'none' still clears the global TTL (unchanged semantics)
+        let (code, _) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "global_ttl_ms=none");
+        assert_eq!(code, 200);
+        assert_eq!(ttl(), None);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
