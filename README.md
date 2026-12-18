@@ -9,7 +9,7 @@ RexDB 是一个面向边缘计算与工业物联网 / 新能源场景的**原生
 - **极简依赖与单二进制部署**：整个工作区仅依赖 4 个基础外部 crate（`thiserror`、`crc32fast`、`lz4_flex`、`serde`），零重型异步或查询框架，可静态编译为极小 `musl` 单二进制（兼容 Alpine / CentOS 7 等旧内核环境）。
 - **硬内存预算与三档背压水位**：内置 `TrackingAllocator` 与分池内存预算（`WriteBuffer` / `MetaAndIndex` / `QueryExecution` / `Compaction`），按 `Warning75` → `Throttle90` → `CircuitBreak95` 自动触发异步刷盘（`rexdb-flusher`）与读熔断保护，防止边缘节点 OOM。
 - **列式 `.rxf` 文件与原生多粒度 Rollup**：支持列式压缩（LZ4）与内嵌 `1m / 5m / 15m (96 点曲线) / 1h` 预聚合统计区，加速能源曲线聚合、`LAST`、`COUNTER_DELTA`（电表反转感知）与 `INTEGRAL`（梯形积分 kWh）查询。
-- **双模型与严格数据语义**：同时支持树模型（如 ``root.test01.`rt@1` ``，特殊字符使用反引号转义）与表模型（Tag 顺序无关归一化）；单模板支持最高 65,535 列与动态追加列；**严格禁止缺省补 0**；首次写入自动推导仅产生 `Float64` / `String`（显式支持 `Int64` / `Bool`），批次内单行类型冲突按行隔离拒绝，支持 `?replace_type=true` 原子替换列类型。
+- **双模型与严格数据语义**：同时支持树模型（如 ``root.test01.`rt@1` ``，特殊字符使用反引号转义）与表模型（Tag 顺序无关归一化）；单模板支持最高 65,535 列与动态追加列；**严格禁止缺省补 0**；首次写入自动推导仅产生 `Float64` / `String`（显式支持 `Int64` / `Boolean`），批次内语法错误按行隔离拒绝、字段类型冲突按字段隔离拒绝，支持 `?replace_type=true` 替换列类型。
 - **三级 TTL 防复活与安全治理**：支持全文件零 I/O 删除、跨边界文件重写及持久化 `expired_watermark` 防历史数据复活；内置 PBKDF2-HMAC-SHA256 认证、路径/表/租户 Tag 级 RBAC/ACL、按租户限流，Web Console 默认关闭（通过 `--console` 按需开启）。
 
 ## 5 分钟快速启动
@@ -27,17 +27,21 @@ cargo build --release -p rexdb-server
 # 直接使用默认参数启动（监听 127.0.0.1:6655，数据目录 ./rexdb_data，内存上限 256 MB）
 ./target/release/rexdb-server
 
-# 或通过配置文件启动（CLI 参数优先级高于配置文件）
+# 或通过配置文件启动（CLI 参数优先级高于配置文件；所有 CLI 参数均为 --flag value 长参格式，无短参）
 ./target/release/rexdb-server --config rexdb.conf.example
 ```
 
-健康检查：
+健康检查（即使开启 `--auth`，`GET /health` 也无需认证）：
 
 ```bash
 curl -s 127.0.0.1:6655/health
+# 示例响应：
+# {"status":"ok","active_files":0,"memory_used_bytes":0,"heap_allocated_bytes":...,"heap_peak_bytes":...,"disk_mode":"Normal","console_enabled":false}
 ```
 
 ### 3. 创建管理员与读写用户（启用 `--auth` 时）
+
+HTTP 认证采用 **HTTP Basic Auth**（请求头 `Authorization: Basic <base64(user:pass)>`，在 `curl` 中使用 `-u 'user:pass'`）。`rexdb-server user` 子命令支持 `create-role` / `grant` / `create-user` / `grant-role`；权限级别支持 `read|write|delete|admin`，作用域支持 `global`（或 `*`）、`path:<prefix>`、`table:<name>`、`tag:<table>:<key>=<val>`。
 
 ```bash
 # 创建管理员角色并授予全局 Admin 权限
@@ -60,44 +64,57 @@ curl -s 127.0.0.1:6655/health
 ### 4. ILP 批量写入与 SQL / LAST 查询
 
 ```bash
-# 批量写入（支持树模型反引号转义路径；开启 --auth 时附加 -u operator:OpPass123!）
+# 批量写入（支持树模型反引号转义路径；开启 --auth 时附加 -u 'operator:OpPass123!'）
+# 如需在列类型冲突时替换列类型，可附加查询参数 ?replace_type=true
 curl -s -X POST 127.0.0.1:6655/api/v1/write/ilp \
   --data-binary $'root.plant01.`inv@01` power_kw=125.6,status="RUN" 1765814400000\nroot.plant01.`inv@01` power_kw=132.4 1765814460000\n'
+# 示例响应：{"written_points":2,"rejected":[]}
 
 # 查询最新值（LAST）
 curl -s -X POST 127.0.0.1:6655/api/v1/query \
   -d 'SELECT LAST(power_kw) FROM root.plant01.`inv@01`'
+# 示例响应：{"type":"last","timestamp":1765814460000,"value":132.4}
 
-# 查询 15 分钟均值曲线（支持 FILL(LINEAR|PREVIOUS|ZERO|NONE)）
+# 查询 15 分钟均值曲线（支持 1m|5m|15m|1h 与 FILL(LINEAR|PREVIOUS|ZERO|NONE)）
 curl -s -X POST 127.0.0.1:6655/api/v1/query \
   -d 'SELECT AVG(power_kw) FROM root.plant01.`inv@01` WHERE time >= 1765814400000 AND time <= 1765821600000 GROUP BY TIME(15m) FILL(LINEAR)'
+# 示例响应：{"type":"curve","points":[{"bucket_ts":1765814400000,"count":2,"min":125.6,"max":132.4,"avg":129,"is_filled":false},...]}
 
 # 查询积分电量（kWh）
 curl -s -X POST 127.0.0.1:6655/api/v1/query \
   -d 'SELECT INTEGRAL(power_kw) FROM root.plant01.`inv@01` WHERE time >= 1765814400000 AND time <= 1765821600000'
+# 示例响应：{"type":"integral","kwh":2.15}
 ```
+
+> 说明：`/api/v1/query` 还支持 `SELECT COUNTER_DELTA(col) FROM <dev> WHERE ... GROUP BY TIME(15m)`（返回 `{"type":"counter_deltas","points":[{"bucket_ts":...,"delta":...,"reset_detected":false}]}`）与 `DELETE FROM <dev> WHERE time >= T1 AND time <= T2`（需 `delete` 或 `admin` 权限，返回 `{"type":"deleted"}`）。
 
 ### 5. 常用运维接口与离线校验
 
 ```bash
 # 运行指标 / Schema / 活跃 .rxf 文件列表
+# 注意：开启 --auth 时，这三个全局观测接口需要全局 Read（read global）或 Admin 权限（仅路径级读权限会返回 403）
 curl -s 127.0.0.1:6655/api/v1/metrics
 curl -s 127.0.0.1:6655/api/v1/schema
 curl -s 127.0.0.1:6655/api/v1/files
 
-# 手动触发刷盘、合并、校验或 TTL 回收（开启 --auth 时需 Admin 权限）
+# 手动触发刷盘、合并、校验或 TTL 回收（开启 --auth 时需全局 Admin 权限，如 -u 'admin:StrongPass123!'）
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/flush
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/compact
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/verify
-curl -s -X POST "127.0.0.1:6655/api/v1/admin/ttl?global_ttl_ms=2592000000&reclaim=true"
 
-# 离线完整性校验（检查 WAL、MANIFEST、auth.wal 与所有 .rxf CRC32）
+# 设置 TTL 并立即触发回收（参数必须放在 POST 请求体中，支持 & / \n / ; 分隔；不要放在 URL 查询参数中）
+curl -s -X POST 127.0.0.1:6655/api/v1/admin/ttl \
+  -d 'global_ttl_ms=2592000000&reclaim=true'
+# 示例响应：{"status":"ok","updated":true,"reclaimed":true,"files_dropped":0,"files_compacted":0,"rows_purged":0,"watermarks_updated":0}
+
+# 离线完整性校验（检查 schema.wal、Data WAL、MANIFEST、auth.wal 与所有 .rxf CRC32；仅接受 --data-dir）
 ./target/release/rexdb-server repair --data-dir ./rexdb_data
+# 示例输出：{"status":"ok","data_dir":"./rexdb_data","total_rxf_files":0,"ok_rxf_files":0,"corrupted_rxf_files":0}
 ```
 
 ## 核心配置与内存预算建议
 
-配置文件采用零依赖 `key = value` 格式（参见 `rexdb.conf.example`），优先级为：`CLI 参数 > 配置文件 (--config) > 环境变量 (REXDB_CONSOLE) > 内置默认值`。
+配置文件采用零依赖 `key = value` 格式（参见仓库根目录 `rexdb.conf.example`，支持 `#`/`;` 整行注释，不支持行尾注释），优先级为：`CLI 参数 > 配置文件 (--config) > 环境变量 (仅 REXDB_CONSOLE) > 内置默认值`。
 
 | 硬件档位 | `--max-memory-mb` 推荐 | `compact_interval_secs` | `ttl_reclaim_interval_secs` | 适用场景 |
 |---|---|---|---|---|
@@ -105,19 +122,102 @@ curl -s -X POST "127.0.0.1:6655/api/v1/admin/ttl?global_ttl_ms=2592000000&reclai
 | 标准工控机（256–512 MB RAM） | `64`–`128` | `60` | `600` | 中小型场站，数千测点持续采集与本地 15m 曲线查询 |
 | 场站边缘服务器（1 GB+ RAM） | `256`（默认） | `30`–`60` | `600` | 多场站汇聚、并发 HTTP Keep-Alive 写入与混合分析查询 |
 
-关键参数说明：
+全部配置项与 CLI 参数对照：
 
-- `bind` / `--bind`：监听地址，默认 `127.0.0.1:6655`；容器或跨机访问时设为 `0.0.0.0:6655`。
-- `auth` / `--auth`：生产环境建议设为 `true`，配合 `rexdb-server user` 子命令配置租户最小权限。
-- `console` / `--console`：内置 Web Console 默认关闭（`false`），开启后可在 `GET /` 查看节点状态。
-- `max_rps_per_tenant` / `--max-rps-per-tenant`：按认证租户隔离的每秒请求上限，超限返回 HTTP `429`。
-- `global_ttl_ms` / `--global-ttl-ms`：全局数据保留时长（毫秒，例如 30 天 = `2592000000`），配合 `ttl_reclaim_interval_secs` 定期回收。
+| 配置文件键名 | CLI 参数 | 环境变量 | 默认值 | 说明 |
+|---|---|---|---|---|
+| — | `--config <path>` | — | 无 | 加载 `key = value` 配置文件（未知键名会启动报错） |
+| `data_dir` | `--data-dir <dir>` | — | `./rexdb_data` | 数据目录（`wal/`、`data/`、`MANIFEST`、`schema.wal`、`auth.wal`） |
+| `bind` | `--bind <addr>` | — | `127.0.0.1:6655` | HTTP 监听地址；容器或跨机访问时设为 `0.0.0.0:6655` |
+| `max_memory_mb` | `--max-memory-mb <mb>` | — | `256` | 硬内存预算上限（MB），驱动 75% / 90% / 95% 三档背压 |
+| `auth` | `--auth` | — | `false` | 启用 HTTP Basic + RBAC/ACL（注：暂无 `--no-auth` 反向 CLI 标志） |
+| `console` | `--console` / `--no-console` | `REXDB_CONSOLE`（`1`/`true`/`yes`/`on`） | `false` | 开启内置 Web Console（`GET /`、`/index.html`、`/console`）；配置文件中的 `console` 优先级高于环境变量 |
+| `max_rps_per_tenant` | `--max-rps-per-tenant <n>` | — | 不限（未设置） | 每租户（认证用户名，未开启 `--auth` 时为 `"anonymous"`）每秒请求上限，超限返回 HTTP `429`；禁用请注释或省略（勿设为 `0`） |
+| `compact_interval_secs` | `--compact-interval-secs <s>` | — | `60` | 后台定时 Compaction 周期（秒），设为 `0` 关闭 |
+| `ttl_reclaim_interval_secs` | `--ttl-reclaim-interval-secs <s>` | — | `0`（关闭） | 后台定时 TTL 回收周期（秒），设为 `0` 关闭 |
+| `global_ttl_ms` | `--global-ttl-ms <ms>` | — | 无（不启用） | 全局数据保留时长（毫秒，例如 30 天 = `2592000000`） |
 
 ## 部署打包产物（`deploy/`）
 
-- `deploy/Dockerfile`：多阶段 `musl` 静态构建镜像（基于 `scratch` 运行时，暴露 `6655` 端口，数据卷 `/var/lib/rexdb`）。
-- `deploy/rexdb.service`：生产级 `systemd` 服务模板（非 root `rexdb` 用户、`LimitNOFILE`、`MemoryMax` 联动、`SIGTERM` 优雅停机）。
-- `deploy/build-linux-musl.sh`：一键静态构建脚本，支持 `x86_64-unknown-linux-musl` 与 `aarch64-unknown-linux-musl`，自动输出二进制与 `.sha256` 校验文件。
+- `deploy/build-linux-musl.sh`：一键静态构建脚本，支持 `x86_64-unknown-linux-musl`、`aarch64-unknown-linux-musl` 与 `all`，输出静态二进制与 `.sha256` 校验文件。
+- `deploy/Dockerfile`：多阶段 `musl` 静态构建镜像（构建阶段 `rust:1.100-alpine`，运行阶段 `scratch`，非 root `65532:65532`，暴露 `6655` 端口，数据卷 `/var/lib/rexdb`）。
+- `deploy/rexdb.service`：生产级 `systemd` 服务模板（非 root `rexdb` 用户、`LimitNOFILE=65536`、`MemoryHigh`/`MemoryMax` 与 `max_memory_mb` 联动、`KillSignal=SIGTERM` + WAL 崩溃安全恢复）。
+
+### 1. 静态 `musl` 二进制构建（`deploy/build-linux-musl.sh`）
+
+```bash
+# 默认构建 x86_64-unknown-linux-musl，输出到 dist/musl/
+./deploy/build-linux-musl.sh
+
+# 指定目标：x86_64-unknown-linux-musl | aarch64-unknown-linux-musl | all
+./deploy/build-linux-musl.sh aarch64-unknown-linux-musl
+./deploy/build-linux-musl.sh all
+
+# 可选环境变量：OUT_DIR（默认 dist/musl），STRIP_BIN（默认 1，设为 0 保留调试符号）
+OUT_DIR=./release-artifacts STRIP_BIN=1 ./deploy/build-linux-musl.sh x86_64-unknown-linux-musl
+
+# 校验产物 SHA256
+(cd dist/musl && sha256sum -c rexdb-server-x86_64-unknown-linux-musl.sha256)
+```
+
+产物命名固定为 `${OUT_DIR}/rexdb-server-<target>` 与 `${OUT_DIR}/rexdb-server-<target>.sha256`。
+
+### 2. Docker 容器部署（`deploy/Dockerfile`）
+
+容器镜像以非 root `uid/gid 65532:65532` 运行（与 `systemd` 宿主机的 `rexdb` 系统用户相互独立），默认启动参数为 `--data-dir /var/lib/rexdb --bind 0.0.0.0:6655 --max-memory-mb 256`。
+
+```bash
+# 构建镜像（需在仓库根目录执行）
+docker build -f deploy/Dockerfile -t rexdb:latest .
+
+# 使用命名卷运行（Docker 会自动继承镜像内 /var/lib/rexdb 的 65532:65532 归属）
+docker run -d --name rexdb -p 6655:6655 -v rexdb_data:/var/lib/rexdb rexdb:latest
+
+# 若使用宿主机目录挂载（bind mount），请先将宿主机目录归属改为 65532:65532：
+# sudo mkdir -p /data/rexdb && sudo chown -R 65532:65532 /data/rexdb
+# docker run -d --name rexdb -p 6655:6655 -v /data/rexdb:/var/lib/rexdb rexdb:latest
+
+# 如需开启鉴权，可直接用容器执行 user 子命令初始化账号后再带 --auth 启动：
+docker run --rm -v rexdb_data:/var/lib/rexdb rexdb:latest \
+  user --data-dir /var/lib/rexdb create-role superadmin
+```
+
+### 3. Linux `systemd` 服务部署（`deploy/rexdb.service`）
+
+在全新 Linux 主机上按以下步骤创建用户、目录、权限、配置与服务单元：
+
+```bash
+# 1. 创建非登录系统用户与组 rexdb
+sudo useradd --system --user-group --no-create-home --home-dir /var/lib/rexdb --shell /sbin/nologin rexdb
+
+# 2. 创建数据目录与配置目录并设置归属和权限
+sudo install -d -o rexdb -g rexdb -m 0750 /var/lib/rexdb /etc/rexdb
+
+# 3. 安装静态二进制（以 x86_64 为例，如使用源码编译则替换为 target/release/rexdb-server）
+sudo install -m 0755 dist/musl/rexdb-server-x86_64-unknown-linux-musl /usr/local/bin/rexdb-server
+
+# 4. 拷贝配置模板并修改 data_dir 为 /var/lib/rexdb（模板默认为 ./rexdb_data，不改会落入 /var/lib/rexdb/rexdb_data）
+sudo install -o rexdb -g rexdb -m 0640 rexdb.conf.example /etc/rexdb/rexdb.conf
+sudo sed -i 's|^data_dir = .*|data_dir = /var/lib/rexdb|' /etc/rexdb/rexdb.conf
+# 按需编辑 /etc/rexdb/rexdb.conf（如跨机访问改 bind = 0.0.0.0:6655、生产开启 auth = true、调整 max_memory_mb）
+
+# 5.（可选，若开启 auth = true）以 rexdb 用户身份初始化管理员账号，避免 auth.wal 归属 root 导致服务启动报权限错误
+sudo -u rexdb /usr/local/bin/rexdb-server user --data-dir /var/lib/rexdb create-role superadmin
+sudo -u rexdb /usr/local/bin/rexdb-server user --data-dir /var/lib/rexdb grant superadmin admin global
+sudo -u rexdb /usr/local/bin/rexdb-server user --data-dir /var/lib/rexdb create-user admin 'StrongPass123!'
+sudo -u rexdb /usr/local/bin/rexdb-server user --data-dir /var/lib/rexdb grant-role admin superadmin
+
+# 6. 安装 systemd 服务单元、重载并启动
+sudo install -m 0644 deploy/rexdb.service /etc/systemd/system/rexdb.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now rexdb
+
+# 7. 验证服务状态与健康检查
+sudo systemctl status rexdb --no-pager
+curl -s 127.0.0.1:6655/health
+```
+
+> 资源与停机说明：`deploy/rexdb.service` 默认配置 `LimitNOFILE=65536`、`MemoryHigh=320M`、`MemoryMax=384M`（与 `max_memory_mb = 256` 配套，确保引擎内部三档背压先于 cgroup OOM 触发；若调大 `max_memory_mb` 请同步提高 `MemoryHigh`/`MemoryMax`）。服务单元使用 `KillSignal=SIGTERM` 停止进程；当前版本 `rexdb-server` 尚未注册进程内 `SIGTERM` 排空与退出前主动刷盘处理，停机时由操作系统默认终止进程，已提交写入依靠 GroupCommit WAL 在下次启动时自动恢复。
 
 ## 基准测试参考
 

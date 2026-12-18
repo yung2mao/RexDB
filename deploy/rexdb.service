@@ -1,9 +1,11 @@
 # RexDB systemd service unit template
-# Install:
-#   sudo useradd --system --home-dir /var/lib/rexdb --shell /sbin/nologin rexdb
+# Install on a fresh Linux host:
+#   sudo useradd --system --user-group --no-create-home --home-dir /var/lib/rexdb --shell /sbin/nologin rexdb
 #   sudo install -d -o rexdb -g rexdb -m 0750 /var/lib/rexdb /etc/rexdb
 #   sudo install -m 0755 rexdb-server /usr/local/bin/rexdb-server
 #   sudo install -o rexdb -g rexdb -m 0640 rexdb.conf.example /etc/rexdb/rexdb.conf
+#   # IMPORTANT: rexdb.conf.example defaults to `data_dir = ./rexdb_data`; point it to /var/lib/rexdb:
+#   sudo sed -i 's|^data_dir = .*|data_dir = /var/lib/rexdb|' /etc/rexdb/rexdb.conf
 #   sudo install -m 0644 deploy/rexdb.service /etc/systemd/system/rexdb.service
 #   sudo systemctl daemon-reload && sudo systemctl enable --now rexdb
 
@@ -18,16 +20,18 @@ User=rexdb
 Group=rexdb
 WorkingDirectory=/var/lib/rexdb
 
-# Keep --max-memory-mb (in /etc/rexdb/rexdb.conf) below MemoryMax so RexDB's
-# internal 3-tier backpressure triggers before cgroup OOM killer.
+# Keep max_memory_mb (in /etc/rexdb/rexdb.conf) below MemoryHigh/MemoryMax so RexDB's
+# internal 3-tier backpressure triggers before the cgroup OOM killer.
 ExecStart=/usr/local/bin/rexdb-server --config /etc/rexdb/rexdb.conf
 
 Restart=on-failure
 RestartSec=3s
+# Note: current rexdb-server stops via default SIGTERM handling and relies on
+# WAL crash-safe replay on restart (in-process SIGTERM drain/flush is planned).
 KillSignal=SIGTERM
 TimeoutStopSec=30s
 
-# Resource limits (adjust MemoryMax together with max_memory_mb in rexdb.conf)
+# Resource limits (adjust MemoryHigh/MemoryMax together with max_memory_mb in rexdb.conf)
 LimitNOFILE=65536
 MemoryHigh=320M
 MemoryMax=384M
