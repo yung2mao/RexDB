@@ -3,7 +3,8 @@
 RexDB Shared-Host Denoised Benchmark Runner (Zero External Dependencies, Python 3.6+)
 
 Implements 4 noise-isolation controls for fair, reproducible benchmarking on shared servers:
-  1. Physical CPU pinning (`taskset -c`) for server & client on disjoint cores (+ auto-pin option)
+  1. Physical CPU pinning (`taskset -c`) for server & client on disjoint cores (+ auto-pin option,
+     with `--auto-pin-server-cpus` / `--auto-pin-client-cpus` to override the 4+4 default)
      and optional `nice -n -5 ionice -c 2 -n 0` server priority boost.
   2. Dual-media interleaved comparison (`/dev/shm` RAM tmpfs vs real disk mount) to separate pure
      engine/HTTP latency from shared-disk fsync I/O noise, plus A/B binary comparison mode.
@@ -11,6 +12,37 @@ Implements 4 noise-isolation controls for fair, reproducible benchmarking on sha
      (with `/proc/stat` fallback) dirty-sample detection (`wa > 15%` or loadavg spike).
   4. Fresh data directory + fixed warmup per round + Median & IQR (Q3 - Q1) aggregation into
      both `summary.json` and `summary.md`.
+
+Durability on interruption (SIGINT / Ctrl-C / SIGTERM):
+  After EVERY trial the runner rewrites `summary.json` and `summary.md` atomically
+  (temp file + os.replace), always tagged `"complete": true/false` with
+  `trials_done` / `trials_planned`. A trial killed mid-flight keeps a partial
+  record `rNN_<label>.partial.json` (round, label, started_at, phase, interrupt
+  reason, plus the noise & server-CPU samples captured so far), and the final
+  `summary.json` carries `"interrupted": {round, label, phase, reason,
+  partial_json, last_completed, trials_done}`. Exit code: 130 on SIGINT,
+  143 on SIGTERM, 1 on unexpected errors, 0 on completion.
+
+Server-process CPU sampling (record-only; NEVER affects CLEAN/DIRTY verdicts):
+  While the benchmark client runs, a sampler reads the server process once per
+  second and stores raw samples + aggregates under the trial's
+  `noise.server_cpu` field:
+    - `proc_cpu_pct` / `proc.*_pct`: process total CPU from the utime+stime tick
+      delta of `/proc/<pid>/stat`, normalized so ONE CORE == 100% (multi-threaded
+      servers can exceed 100%); `proc.busy_cores_avg/max` is the same value
+      divided by 100 (busy-core equivalents).
+    - `cores_pct` / `cores.<N>.*_pct`: per-core busy ratio for the cores listed
+      in `--server-cpus` (accepts `1,5,6,7`, `0-7`, `0-2,6`), from `/proc/stat`
+      `cpu<N>` deltas; busy = user+nice+system+irq+softirq+steal (idle and iowait
+      excluded), normalized by the total delta of the same 8 fields.
+    - `thread_last_cpu_counts` / `thread_last_cpu_avg_share` (optional): server
+      threads grouped by the CPU each last ran on (`/proc/<pid>/task/<tid>/stat`
+      field 39). This is an APPROXIMATION: a snapshot of each thread's last-run
+      CPU at sampling time, not per-thread utilization.
+  Attribution usage (E5): server CPU near (pinned cores x 100%) => CPU saturation;
+  CPU clearly NOT saturated while read latency stays high => in-engine contention.
+  These numbers are for attribution only: the CLEAN/DIRTY rules (wa_max,
+  load_delta, integrity errors/rejected) and their thresholds are unchanged.
 """
 
 import argparse
@@ -25,6 +57,7 @@ import subprocess
 import sys
 import threading
 import time
+from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
 
@@ -98,6 +131,114 @@ def auto_select_cpus(server_count: int = 4, client_count: int = 4) -> Tuple[str,
         ncpu = read_ncpu()
         half = max(1, ncpu // 2)
         return f"0-{half - 1}", f"{half}-{max(half, ncpu - 1)}"
+
+
+def parse_cpu_list(spec: str) -> List[int]:
+    """Parse a CPU list like '1,5,6,7', '0-7', or '0-2,6' into a sorted unique list.
+
+    Raises ValueError on malformed input; returns at least one CPU otherwise.
+    """
+    out: List[int] = []
+    for part in str(spec).split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "-" in part:
+            lo_s, hi_s = part.split("-", 1)
+            lo, hi = int(lo_s), int(hi_s)
+            if lo > hi:
+                raise ValueError("invalid cpu range: %r" % part)
+            out.extend(range(lo, hi + 1))
+        else:
+            out.append(int(part))
+    if not out:
+        raise ValueError("empty cpu list: %r" % spec)
+    return sorted(set(out))
+
+
+def atomic_write_text(path: str, text: str) -> None:
+    """Write text to `path` atomically (temp file + fsync + os.replace), so a crash
+    mid-write never leaves a torn summary behind."""
+    tmp_path = path + ".tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp_path, path)
+
+
+def get_clk_tck() -> int:
+    """Kernel clock ticks per second (for /proc tick -> seconds conversion)."""
+    try:
+        return int(os.sysconf("SC_CLK_TCK"))
+    except (AttributeError, OSError, ValueError):
+        return 100
+
+
+def read_pid_stat_ticks(pid: int) -> Optional[int]:
+    """utime+stime clock ticks from /proc/<pid>/stat (None when unreadable).
+
+    Field layout: after stripping `pid (comm) `, index 0 is field 3 (state), so
+    utime (field 14) is parts[11] and stime (field 15) is parts[12].
+    """
+    try:
+        with open("/proc/%d/stat" % pid, "r", encoding="utf-8") as f:
+            line = f.read()
+        parts = line.rsplit(") ", 1)[1].split()
+        return int(parts[11]) + int(parts[12])
+    except Exception:
+        return None
+
+
+def read_stat_core_ticks() -> Dict[int, Tuple[int, int]]:
+    """Per-core (busy, total) tick sums from /proc/stat cpu<N> lines.
+
+    busy = user+nice+system+irq+softirq+steal (idle and iowait excluded);
+    total = sum of the first 8 fields (user..steal), so busy/total is the
+    core's busy ratio. Returns {} when /proc/stat is unreadable.
+    """
+    out: Dict[int, Tuple[int, int]] = {}
+    try:
+        with open("/proc/stat", "r", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("cpu") and not line.startswith("cpu "):
+                    parts = line.split()
+                    try:
+                        cid = int(parts[0][3:])
+                        vals = [int(x) for x in parts[1:9]]
+                    except (ValueError, IndexError):
+                        continue
+                    if len(vals) < 8:
+                        continue
+                    busy = vals[0] + vals[1] + vals[2] + vals[5] + vals[6] + vals[7]
+                    out[cid] = (busy, sum(vals))
+    except Exception:
+        pass
+    return out
+
+
+def read_pid_thread_last_cpu(pid: int) -> Dict[int, int]:
+    """Count server threads by the CPU each last ran on (approximate snapshot).
+
+    Reads processor (field 39 -> parts[36] after the comm strip) from each
+    /proc/<pid>/task/<tid>/stat. Returns {} when /proc is unreadable.
+    """
+    counts: Dict[int, int] = {}
+    task_dir = "/proc/%d/task" % pid
+    try:
+        tids = os.listdir(task_dir)
+    except OSError:
+        return counts
+    for tid in tids:
+        try:
+            with open("%s/%s/stat" % (task_dir, tid), "r", encoding="utf-8") as f:
+                line = f.read()
+            parts = line.rsplit(") ", 1)[1].split()
+            cpu = int(parts[36])
+            counts[cpu] = counts.get(cpu, 0) + 1
+        except (OSError, IndexError, ValueError):
+            continue
+    return counts
 
 
 def percentile(vals: List[float], p: float) -> float:
@@ -229,7 +370,212 @@ class NoiseMonitor:
         }
 
 
+class ServerCpuSampler:
+    """Per-second server-process CPU sampler (record-only; NEVER affects CLEAN/DIRTY).
+
+    Semantics (mirrored into summary.md by render_markdown):
+      - proc_cpu_pct: server process total CPU from the utime+stime tick delta of
+        /proc/<pid>/stat between samples, normalized so ONE CORE == 100%
+        (multi-threaded servers can exceed 100%); proc_busy_cores = pct / 100.
+      - cores_pct: per-core busy ratio for the cores listed in --server-cpus
+        only, from /proc/stat cpu<N> deltas; busy = user+nice+system+irq+softirq
+        +steal (idle and iowait excluded), normalized by the total delta of the
+        same 8 fields; one fully-busy core over the interval == 100%.
+      - thread_last_cpu_counts: server threads grouped by the CPU each LAST ran
+        on (/proc/<pid>/task/<tid>/stat field 39). Approximation only: a
+        snapshot of last-run CPU at sampling time, not per-thread utilization.
+
+    Either counter source being unreadable (e.g. the server dying mid-trial)
+    re-baselines the sampler instead of emitting a bogus rate over the gap.
+    """
+
+    def __init__(
+        self,
+        pid: int,
+        cpus: List[int],
+        interval_sec: float = 1.0,
+        include_threads: bool = True,
+        clk_tck: Optional[int] = None,
+    ) -> None:
+        self.pid = pid
+        self.cpus = list(cpus)
+        self.interval_sec = max(0.2, float(interval_sec))
+        self.include_threads = include_threads
+        self.clk_tck = int(clk_tck) if clk_tck else get_clk_tck()
+        self.samples: List[dict] = []
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+        self._prev_proc: Optional[int] = None
+        self._prev_cores: Optional[Dict[int, Tuple[int, int]]] = None
+        self._prev_now: Optional[float] = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def stop(self) -> dict:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+        out = self.aggregate()
+        out["samples"] = list(self.samples)
+        return out
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_sec):
+            self._sample_once()
+
+    def _sample_once(self) -> None:
+        now = time.monotonic()
+        proc = read_pid_stat_ticks(self.pid)
+        cores = read_stat_core_ticks()
+        threads = read_pid_thread_last_cpu(self.pid) if self.include_threads else {}
+        if (
+            self._prev_proc is not None
+            and proc is not None
+            and self._prev_cores is not None
+            and cores
+            and self._prev_now is not None
+        ):
+            dt = now - self._prev_now
+            if dt >= 0.05:
+                d_ticks = max(0, proc - self._prev_proc) / float(self.clk_tck)  # cpu-seconds
+                proc_pct = round(100.0 * d_ticks / dt, 2)
+                cores_pct: Dict[str, float] = {}
+                for cid in self.cpus:
+                    cur = cores.get(cid)
+                    prev = self._prev_cores.get(cid)
+                    if cur is None or prev is None:
+                        continue
+                    d_busy = max(0, cur[0] - prev[0])
+                    d_total = max(1, cur[1] - prev[1])
+                    cores_pct[str(cid)] = round(100.0 * d_busy / d_total, 2)
+                sample = {
+                    "ts_epoch_ms": int(time.time() * 1000),
+                    "proc_cpu_pct": proc_pct,
+                    "proc_busy_cores": round(proc_pct / 100.0, 3),
+                    "cores_pct": cores_pct,
+                }
+                if self.include_threads and threads:
+                    sample["thread_last_cpu_counts"] = {
+                        str(k): v for k, v in sorted(threads.items())
+                    }
+                self.samples.append(sample)
+        # Re-baseline when a source was unreadable, so a gap never yields a rate.
+        self._prev_proc = proc if proc is not None else None
+        self._prev_cores = cores if cores else None
+        self._prev_now = now
+
+    def aggregate(self) -> dict:
+        proc_vals = [s["proc_cpu_pct"] for s in self.samples]
+        out: dict = {
+            "interval_sec": self.interval_sec,
+            "clk_tck": self.clk_tck,
+            "pinned_cpus": self.cpus,
+            "sample_count": len(self.samples),
+            "proc": {
+                "avg_pct": round(sum(proc_vals) / len(proc_vals), 2) if proc_vals else 0.0,
+                "p95_pct": round(percentile(proc_vals, 0.95), 2) if proc_vals else 0.0,
+                "max_pct": round(max(proc_vals), 2) if proc_vals else 0.0,
+                "busy_cores_avg": round(sum(proc_vals) / (100.0 * len(proc_vals)), 3) if proc_vals else 0.0,
+                "busy_cores_max": round(max(proc_vals) / 100.0, 3) if proc_vals else 0.0,
+            },
+            "cores": {},
+        }
+        per_core: Dict[str, List[float]] = {}
+        for s in self.samples:
+            for cid, v in s["cores_pct"].items():
+                per_core.setdefault(cid, []).append(v)
+        out["cores"] = {
+            cid: {
+                "sample_count": len(vals),
+                "avg_pct": round(sum(vals) / len(vals), 2),
+                "max_pct": round(max(vals), 2),
+            }
+            for cid, vals in sorted(per_core.items(), key=lambda kv: int(kv[0]))
+        }
+        thread_shares: Dict[str, List[float]] = {}
+        for s in self.samples:
+            counts = s.get("thread_last_cpu_counts")
+            if not counts:
+                continue
+            total_threads = sum(counts.values())
+            if not total_threads:
+                continue
+            for cid in self.cpus:
+                share = counts.get(str(cid), 0) / float(total_threads)
+                thread_shares.setdefault(str(cid), []).append(round(share, 4))
+        if thread_shares:
+            out["thread_last_cpu_avg_share"] = {
+                cid: round(sum(vals) / len(vals), 4) for cid, vals in thread_shares.items()
+            }
+            out["note"] = (
+                "thread_last_cpu_* is an approximation: server threads grouped by the "
+                "CPU each thread LAST ran on at sampling time (/proc/<pid>/task/<tid>/stat "
+                "field 39), not per-thread utilization."
+            )
+        return out
+
+
+class Interrupted(Exception):
+    """Raised from signal handlers to abort a run cleanly and durably.
+
+    Attributes filled in as the exception unwinds: signame (str), round (int),
+    label (str), phase (str), partial_file (str or None).
+    """
+
+    def __init__(self, signum: Optional[int] = None) -> None:
+        super().__init__(signum)
+        self.signum = signum
+        self.signame = "KeyboardInterrupt"
+        if signum is not None:
+            try:
+                self.signame = signal.Signals(signum).name
+            except ValueError:
+                self.signame = str(signum)
+        self.round: Optional[int] = None
+        self.label: Optional[str] = None
+        self.phase: Optional[str] = None
+        self.partial_file: Optional[str] = None
+
+
+def _signal_raise_handler(signum: int, frame: object) -> None:
+    raise Interrupted(signum)
+
+
+def install_signal_handlers() -> None:
+    """Install SIGINT/SIGTERM handlers that raise Interrupted (main thread only)."""
+    if threading.current_thread() is not threading.main_thread():
+        return
+    for name in ("SIGINT", "SIGTERM"):
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            signal.signal(sig, _signal_raise_handler)
+        except (OSError, ValueError):
+            pass  # e.g. not in main thread / unsupported on this platform
+
+
+def terminate_gracefully(proc: subprocess.Popen, term_timeout: float = 5.0) -> None:
+    """SIGTERM first, then SIGKILL; reap the process either way."""
+    if proc.poll() is not None:
+        return
+    try:
+        proc.terminate()
+        proc.wait(timeout=term_timeout)
+        return
+    except Exception:
+        pass
+    try:
+        proc.kill()
+        proc.wait(timeout=3)
+    except Exception:
+        pass
+
+
 def wait_for_load_gate(max_load_ratio: float, timeout_sec: int, poll_sec: int = 5) -> Tuple[float, bool]:
+    # Interruptible: a signal handler raising Interrupted breaks out of the sleeps.
     ncpu = read_ncpu()
     threshold = ncpu * max_load_ratio
     deadline = time.time() + timeout_sec
@@ -367,6 +713,46 @@ def extract_key_metrics(suite: str, bench_json: dict) -> Dict[str, float]:
     }
 
 
+def _write_partial_trial_json(
+    out_dir: str,
+    round_idx: int,
+    label: str,
+    started_at: str,
+    phase: str,
+    exc: Exception,
+    monitor: Optional[NoiseMonitor],
+    cpu_sampler: Optional[ServerCpuSampler],
+) -> str:
+    """Persist what a killed trial managed to collect (rNN_<label>.partial.json)."""
+    partial: dict = {
+        "round": round_idx,
+        "label": label,
+        "partial": True,
+        "started_at": started_at,
+        "phase": phase,
+        "interrupt_reason": exc.signame if isinstance(exc, Interrupted) else "KeyboardInterrupt",
+        "noise_partial": None,
+        "server_cpu_partial": None,
+    }
+    if monitor is not None:
+        partial["noise_partial"] = {
+            "source": monitor.source,
+            "wa_samples": list(monitor.samples_wa),
+            "runq_samples": list(monitor.samples_r),
+        }
+    if cpu_sampler is not None:
+        partial["server_cpu_partial"] = {
+            "interval_sec": cpu_sampler.interval_sec,
+            "clk_tck": cpu_sampler.clk_tck,
+            "pinned_cpus": cpu_sampler.cpus,
+            "samples": list(cpu_sampler.samples),
+        }
+    partial_path = os.path.join(out_dir, "r%02d_%s.partial.json" % (round_idx, label))
+    atomic_write_text(partial_path, json.dumps(partial, indent=2, ensure_ascii=False))
+    print(f"[interrupt] partial trial JSON saved -> {partial_path}", flush=True)
+    return partial_path
+
+
 def run_single_trial(
     args: argparse.Namespace,
     round_idx: int,
@@ -377,39 +763,48 @@ def run_single_trial(
     out_dir: str,
 ) -> dict:
     ncpu = read_ncpu()
+    started_at = datetime.now().astimezone().isoformat(timespec="seconds")
+    phase = "gate_wait"
     load_before, gate_passed = wait_for_load_gate(args.max_load_ratio, args.gate_timeout)
 
-    if os.path.exists(data_dir):
-        shutil.rmtree(data_dir, ignore_errors=True)
-    os.makedirs(data_dir, exist_ok=True)
-
-    port = find_free_port()
-    compact_secs = "30" if args.suite == "b2" else "15"
-    srv_cmd = [
-        server_bin,
-        "--data-dir",
-        data_dir,
-        "--bind",
-        f"127.0.0.1:{port}",
-        "--max-memory-mb",
-        str(args.max_memory_mb),
-        "--compact-interval-secs",
-        compact_secs,
-    ] + extra_server_args
-    srv_cmd_wrapped = wrap_cmd(srv_cmd, args.server_cpus, args.boost_server)
-
-    trial_json_path = os.path.join(out_dir, f"r{round_idx:02d}_{label}.json")
-    print(f"\n=== Round {round_idx} [{label}] port={port} dir={data_dir} ===", flush=True)
-    print(f"Server cmd: {' '.join(srv_cmd_wrapped)}", flush=True)
-
-    srv_log_path = os.path.join(out_dir, f"r{round_idx:02d}_{label}_server.log")
-    with open(srv_log_path, "w", encoding="utf-8") as srv_log:
-        srv_proc = subprocess.Popen(srv_cmd_wrapped, stdout=srv_log, stderr=subprocess.STDOUT)
-
+    srv_proc: Optional[subprocess.Popen] = None
+    monitor: Optional[NoiseMonitor] = None
+    cpu_sampler: Optional[ServerCpuSampler] = None
+    bench_proc: Optional[subprocess.Popen] = None
+    trial_json_path = os.path.join(out_dir, "r%02d_%s.json" % (round_idx, label))
     try:
+        phase = "setup"
+        if os.path.exists(data_dir):
+            shutil.rmtree(data_dir, ignore_errors=True)
+        os.makedirs(data_dir, exist_ok=True)
+
+        port = find_free_port()
+        compact_secs = "30" if args.suite == "b2" else "15"
+        srv_cmd = [
+            server_bin,
+            "--data-dir",
+            data_dir,
+            "--bind",
+            f"127.0.0.1:{port}",
+            "--max-memory-mb",
+            str(args.max_memory_mb),
+            "--compact-interval-secs",
+            compact_secs,
+        ] + extra_server_args
+        srv_cmd_wrapped = wrap_cmd(srv_cmd, args.server_cpus, args.boost_server)
+
+        print(f"\n=== Round {round_idx} [{label}] port={port} dir={data_dir} ===", flush=True)
+        print(f"Server cmd: {' '.join(srv_cmd_wrapped)}", flush=True)
+
+        srv_log_path = os.path.join(out_dir, "r%02d_%s_server.log" % (round_idx, label))
+        phase = "server_start"
+        with open(srv_log_path, "w", encoding="utf-8") as srv_log:
+            srv_proc = subprocess.Popen(srv_cmd_wrapped, stdout=srv_log, stderr=subprocess.STDOUT)
+
         if not wait_server_healthy("127.0.0.1", port, timeout_sec=15.0):
             raise RuntimeError(f"Server failed health check on port {port} (see {srv_log_path})")
 
+        phase = "warmup"
         run_warmup("127.0.0.1", port, args.warmup_sec)
 
         bench_script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "perf_http_bench.py")
@@ -464,19 +859,44 @@ def run_single_trial(
                 trial_json_path,
             ]
 
+        phase = "bench"
         bench_cmd_wrapped = wrap_cmd(bench_cmd, args.client_cpus, False)
         monitor = NoiseMonitor()
         monitor.start()
+        if args.server_cpus:
+            try:
+                pinned_cpus = parse_cpu_list(args.server_cpus)
+            except ValueError as exc:
+                print(
+                    f"[server-cpu] WARNING: cannot parse --server-cpus {args.server_cpus!r} ({exc}); "
+                    "per-core sampling disabled, process-level sampling still runs",
+                    flush=True,
+                )
+                pinned_cpus = []
+        else:
+            pinned_cpus = []
+        cpu_sampler = ServerCpuSampler(srv_proc.pid, pinned_cpus, interval_sec=1.0)
+        cpu_sampler.start()
         t0 = time.time()
-        res = subprocess.run(bench_cmd_wrapped, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        bench_proc = subprocess.Popen(
+            bench_cmd_wrapped, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True
+        )
+        try:
+            bench_out, bench_err = bench_proc.communicate()
+        except (Interrupted, KeyboardInterrupt):
+            terminate_gracefully(bench_proc)
+            raise
         elapsed = round(time.time() - t0, 2)
         noise = monitor.stop()
+        monitor = None
+        cpu_summary = cpu_sampler.stop()
+        cpu_sampler = None
         load_after = round(read_loadavg_1m(), 2)
         vm_hwm_mb, vm_rss_mb = read_proc_vm_mb(srv_proc.pid)
 
-        if res.returncode != 0 or not os.path.exists(trial_json_path):
+        if bench_proc.returncode != 0 or not os.path.exists(trial_json_path):
             raise RuntimeError(
-                f"Benchmark driver failed (rc={res.returncode}): {res.stderr.strip()}"
+                f"Benchmark driver failed (rc={bench_proc.returncode}): {bench_err.strip()}"
             )
 
         with open(trial_json_path, "r", encoding="utf-8") as f:
@@ -502,6 +922,10 @@ def run_single_trial(
         if isinstance(m_after, dict):
             active_files = m_after.get("active_files")
 
+        noise_with_server_cpu = dict(noise)
+        # Record-only attribution data; CLEAN/DIRTY rules above are unchanged.
+        noise_with_server_cpu["server_cpu"] = cpu_summary
+
         trial_record = {
             "round": round_idx,
             "label": label,
@@ -509,7 +933,7 @@ def run_single_trial(
             "load1_before": load_before,
             "load1_after": load_after,
             "load1_delta": load_delta,
-            "noise": noise,
+            "noise": noise_with_server_cpu,
             "vm_hwm_mb": vm_hwm_mb,
             "vm_rss_mb": vm_rss_mb,
             "active_files": active_files,
@@ -521,20 +945,40 @@ def run_single_trial(
         status_tag = "DIRTY" if trial_record["dirty"] else "CLEAN"
         print(
             f"Result [{status_tag}] r{round_idx:02d}/{label}: metrics={metrics} "
-            f"wa_max={noise['wa_max_pct']}% load={load_before}->{load_after} VmHWM={vm_hwm_mb}MiB",
+            f"wa_max={noise['wa_max_pct']}% load={load_before}->{load_after} VmHWM={vm_hwm_mb}MiB "
+            f"srv_cpu_avg={cpu_summary['proc']['avg_pct']}% max={cpu_summary['proc']['max_pct']}%",
             flush=True,
         )
         return trial_record
+    except (Interrupted, KeyboardInterrupt) as exc:
+        exc.partial_file = _write_partial_trial_json(
+            out_dir, round_idx, label, started_at, phase, exc, monitor, cpu_sampler
+        )
+        exc.round = round_idx
+        exc.label = label
+        exc.phase = phase
+        raise
     finally:
-        try:
-            srv_proc.send_signal(signal.SIGTERM)
-            srv_proc.wait(timeout=5)
-        except Exception:
+        if monitor is not None:
             try:
-                srv_proc.kill()
-                srv_proc.wait(timeout=3)
+                monitor.stop()
             except Exception:
                 pass
+        if cpu_sampler is not None:
+            try:
+                cpu_sampler.stop()
+            except Exception:
+                pass
+        if srv_proc is not None:
+            try:
+                srv_proc.send_signal(signal.SIGTERM)
+                srv_proc.wait(timeout=5)
+            except Exception:
+                try:
+                    srv_proc.kill()
+                    srv_proc.wait(timeout=3)
+                except Exception:
+                    pass
         if not args.keep_data:
             shutil.rmtree(data_dir, ignore_errors=True)
 
@@ -557,6 +1001,21 @@ def render_markdown(
     l_a, l_b = labels
     lines: List[str] = []
     lines.append(f"# RexDB 共享服务器去噪基准测试报告（{args.suite.upper()} / {args.mode}）")
+    lines.append("")
+    lines.append(
+        f"> 试验进度：{summary.get('trials_done', len(trials))}/{summary.get('trials_planned', args.rounds * 2)} 完成。"
+    )
+    if summary.get("interrupted"):
+        it = summary["interrupted"]
+        lines.append(
+            f"> **状态：已中断** 于第 {it.get('round')} 轮 `{it.get('label')}`（phase=`{it.get('phase')}`，reason=`{it.get('reason')}`，"
+            f"部分结果见 `{it.get('partial_json') or '无'}`）。本文件只汇总已完成试验。"
+        )
+    if summary.get("error"):
+        err = summary["error"]
+        lines.append(
+            f"> **状态：出错** 于第 {err.get('round')} 轮 `{err.get('label')}`：{err.get('error')}"
+        )
     lines.append("")
     lines.append("## 1. 实验配置与隔离参数")
     lines.append("")
@@ -607,6 +1066,9 @@ def render_markdown(
         if args.suite == "b2"
         else ["write_pts_per_sec", "write_p50_ms", "write_p95_ms", "write_p99_ms", "read_qps", "read_p50_ms", "read_p99_ms"]
     )
+    # With zero completed trials (initial/incremental placeholder summary) the
+    # aggregates have no metric entries yet; render only what exists.
+    keys = [k for k in keys if k in ca]
     for k in keys:
         ma = ca[k]["median"]
         ia = ca[k]["iqr"]
@@ -624,7 +1086,179 @@ def render_markdown(
             "> **双介质归因解读**：`shm` 反映纯引擎 + HTTP 协议栈开销，`disk - shm` 量化共享物理盘 `fsync`/I/O 噪声贡献。"
         )
     lines.append("")
+
+    lines.append("## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）")
+    lines.append("")
+    lines.append(
+        "- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime "
+        "逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。"
+    )
+    lines.append(
+        "- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，"
+        "由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），"
+        "分母为同 8 个字段的差分之和。"
+    )
+    lines.append(
+        "- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` "
+        "第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。"
+    )
+    lines.append(
+        "- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。"
+        "归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。"
+    )
+    cpu_trials = [t for t in trials if isinstance(t.get("noise", {}).get("server_cpu"), dict)]
+    if cpu_trials:
+        lines.append("")
+        lines.append("| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |")
+        lines.append("|---:|---|---:|---:|---:|---:|---|---|")
+        for t in cpu_trials:
+            sc = t["noise"]["server_cpu"]
+            p = sc["proc"]
+            cores_txt = (
+                "; ".join("%s:%g/%g" % (cid, v["avg_pct"], v["max_pct"]) for cid, v in sc.get("cores", {}).items())
+                or "-"
+            )
+            lines.append(
+                f"| {t['round']} | `{t['label']}` | {sc['sample_count']} | {p['avg_pct']} | "
+                f"{p['p95_pct']} | {p['max_pct']} | {p['busy_cores_avg']}/{p['busy_cores_max']} | {cores_txt} |"
+            )
+    lines.append("")
     return "\n".join(lines)
+
+
+def write_summary(
+    args: argparse.Namespace,
+    labels: Tuple[str, str],
+    trials: List[dict],
+    out_dir: str,
+    complete: bool,
+    interrupted: Optional[dict] = None,
+    error: Optional[dict] = None,
+) -> Tuple[str, str, str]:
+    """Build and atomically rewrite summary.json + summary.md (incremental durability)."""
+    l_a, l_b = labels
+    metric_keys = list(trials[0]["metrics"].keys()) if trials else []
+    trials_a = [t for t in trials if t["label"] == l_a]
+    trials_b = [t for t in trials if t["label"] == l_b]
+    summary: dict = {
+        "config": vars(args),
+        "host_ncpu": read_ncpu(),
+        "complete": complete,
+        "trials_done": len(trials),
+        "trials_planned": args.rounds * 2,
+        "trials": trials,
+        "all": {
+            l_a: aggregate_label(trials_a, metric_keys, only_clean=False),
+            l_b: aggregate_label(trials_b, metric_keys, only_clean=False),
+        },
+        "clean": {
+            l_a: aggregate_label(trials_a, metric_keys, only_clean=True),
+            l_b: aggregate_label(trials_b, metric_keys, only_clean=True),
+        },
+    }
+    if interrupted is not None:
+        summary["interrupted"] = interrupted
+    if error is not None:
+        summary["error"] = error
+
+    summary_json_path = os.path.join(out_dir, "summary.json")
+    atomic_write_text(summary_json_path, json.dumps(summary, indent=2, ensure_ascii=False))
+    md_text = render_markdown(args, labels, trials, summary)
+    summary_md_path = os.path.join(out_dir, "summary.md")
+    atomic_write_text(summary_md_path, md_text)
+    return summary_json_path, summary_md_path, md_text
+
+
+def run_all_trials(
+    args: argparse.Namespace, arms: List[tuple]
+) -> Tuple[List[dict], Optional[dict], Optional[dict], str]:
+    """Run the interleaved schedule with incremental summary persistence.
+
+    Returns (trials, interrupted_info, error_info, last_md_text). On SIGINT/SIGTERM
+    the run stops cleanly, keeps the interrupted trial's partial JSON, writes a
+    final summary with an `interrupted` marker, and the caller exits non-zero.
+    """
+    labels = (arms[0][0], arms[1][0])
+    schedule = [(r, arm) for r in range(1, args.rounds + 1) for arm in arms]
+    trials: List[dict] = []
+    interrupted_info: Optional[dict] = None
+    error_info: Optional[dict] = None
+    md_text = ""
+    install_signal_handlers()
+    # Placeholder summary before the first trial: an interrupt during trial 1
+    # (the old failure mode of the r2 archive) still leaves a valid summary.json.
+    _, _, md_text = write_summary(args, labels, trials, args.out_dir, complete=False)
+    try:
+        for round_idx, (label, sbin, ddir, extra) in schedule:
+            rec = run_single_trial(args, round_idx, label, sbin, ddir, extra, args.out_dir)
+            trials.append(rec)
+            _, _, md_text = write_summary(args, labels, trials, args.out_dir, complete=False)
+    except (Interrupted, KeyboardInterrupt) as exc:
+        last_completed = {"round": trials[-1]["round"], "label": trials[-1]["label"]} if trials else None
+        reason = exc.signame if isinstance(exc, Interrupted) else "KeyboardInterrupt"
+        if getattr(exc, "round", None) is not None:
+            # Interrupted inside a trial: its partial JSON was already written.
+            interrupted_info = {
+                "round": exc.round,
+                "label": exc.label,
+                "phase": exc.phase,
+                "reason": reason,
+                "partial_json": exc.partial_file,
+                "last_completed": last_completed,
+                "trials_done": len(trials),
+            }
+        else:
+            # Interrupted between trials: point at the trial that never started.
+            if len(trials) < len(schedule):
+                nxt_round, nxt_arm = schedule[len(trials)]
+                interrupted_info = {
+                    "round": nxt_round,
+                    "label": nxt_arm[0],
+                    "phase": "between_trials",
+                    "reason": reason,
+                    "partial_json": None,
+                    "last_completed": last_completed,
+                    "trials_done": len(trials),
+                }
+            else:
+                interrupted_info = {
+                    "round": None,
+                    "label": None,
+                    "phase": "after_last_trial",
+                    "reason": reason,
+                    "partial_json": None,
+                    "last_completed": last_completed,
+                    "trials_done": len(trials),
+                }
+        print(
+            f"[interrupt] stopping after {len(trials)} completed trial(s); "
+            f"interrupted round={interrupted_info['round']} label={interrupted_info['label']} "
+            f"phase={interrupted_info['phase']} reason={interrupted_info['reason']}",
+            flush=True,
+        )
+        _, _, md_text = write_summary(
+            args, labels, trials, args.out_dir, complete=False, interrupted=interrupted_info
+        )
+    except Exception as exc:
+        failed = schedule[len(trials)] if len(trials) < len(schedule) else (None, (None, None, None, None))
+        error_info = {
+            "round": failed[0],
+            "label": failed[1][0],
+            "error": "%s: %s" % (type(exc).__name__, exc),
+        }
+        print(f"[error] trial failed: {error_info['error']}; summary updated with error marker.", flush=True)
+        _, _, md_text = write_summary(
+            args, labels, trials, args.out_dir, complete=False, error=error_info
+        )
+        raise
+    else:
+        _, _, md_text = write_summary(args, labels, trials, args.out_dir, complete=True)
+        print("\n[done] all trials complete.", flush=True)
+    return trials, interrupted_info, error_info, md_text
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="RexDB Shared-Host Denoised Benchmark Runner")
 
 
 def main() -> None:
@@ -646,9 +1280,11 @@ def main() -> None:
     parser.add_argument("--keep-data", action="store_true", help="Do not delete temp data dirs after each round")
 
     # Isolation & gating
-    parser.add_argument("--server-cpus", default=None, help="e.g. '4-7'")
-    parser.add_argument("--client-cpus", default=None, help="e.g. '8-11'")
+    parser.add_argument("--server-cpus", default=None, help="Server pinning CPU list for taskset, e.g. '0-7', '1,5,6,7', '0-2,6'")
+    parser.add_argument("--client-cpus", default=None, help="Client pinning CPU list for taskset, e.g. '8-11'")
     parser.add_argument("--auto-pin", action="store_true", help="Auto-detect least busy disjoint CPUs via /proc/stat")
+    parser.add_argument("--auto-pin-server-cpus", type=int, default=4, help="Server core count used by --auto-pin selection (default 4)")
+    parser.add_argument("--auto-pin-client-cpus", type=int, default=4, help="Client core count used by --auto-pin selection (default 4)")
     parser.add_argument("--boost-server", action="store_true", help="Apply nice -n -5 ionice -c 2 -n 0 if permitted")
     parser.add_argument("--max-load-ratio", type=float, default=0.25, help="Load gate: load1 <= ncpu * ratio")
     parser.add_argument("--gate-timeout", type=int, default=180, help="Max seconds to wait on load gate")
@@ -671,7 +1307,9 @@ def main() -> None:
     os.makedirs(args.out_dir, exist_ok=True)
 
     if args.auto_pin and not (args.server_cpus or args.client_cpus):
-        args.server_cpus, args.client_cpus = auto_select_cpus()
+        args.server_cpus, args.client_cpus = auto_select_cpus(
+            args.auto_pin_server_cpus, args.auto_pin_client_cpus
+        )
         print(f"[auto-pin] selected server_cpus={args.server_cpus}, client_cpus={args.client_cpus}", flush=True)
 
     if args.mode == "dual-media":
@@ -687,44 +1325,21 @@ def main() -> None:
             (args.label_b, args.server_bin_b, os.path.join(args.work_dir, args.label_b), []),
         ]
 
-    trials: List[dict] = []
-    for r in range(1, args.rounds + 1):
-        for label, sbin, ddir, extra in arms:
-            rec = run_single_trial(args, r, label, sbin, ddir, extra, args.out_dir)
-            trials.append(rec)
-
-    metric_keys = list(trials[0]["metrics"].keys()) if trials else []
-    l_a, l_b = arms[0][0], arms[1][0]
-    trials_a = [t for t in trials if t["label"] == l_a]
-    trials_b = [t for t in trials if t["label"] == l_b]
-
-    summary = {
-        "config": vars(args),
-        "host_ncpu": read_ncpu(),
-        "trials": trials,
-        "all": {
-            l_a: aggregate_label(trials_a, metric_keys, only_clean=False),
-            l_b: aggregate_label(trials_b, metric_keys, only_clean=False),
-        },
-        "clean": {
-            l_a: aggregate_label(trials_a, metric_keys, only_clean=True),
-            l_b: aggregate_label(trials_b, metric_keys, only_clean=True),
-        },
-    }
-
-    summary_json_path = os.path.join(args.out_dir, "summary.json")
-    with open(summary_json_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=2, ensure_ascii=False)
-
-    md_text = render_markdown(args, (l_a, l_b), trials, summary)
-    summary_md_path = os.path.join(args.out_dir, "summary.md")
-    with open(summary_md_path, "w", encoding="utf-8") as f:
-        f.write(md_text)
+    trials, interrupted, error, md_text = run_all_trials(args, arms)
 
     print("\n" + md_text, flush=True)
-    print(f"Saved summary JSON -> {summary_json_path}", flush=True)
-    print(f"Saved summary MD   -> {summary_md_path}", flush=True)
+    print(f"Saved summary JSON -> {os.path.join(args.out_dir, 'summary.json')}", flush=True)
+    print(f"Saved summary MD   -> {os.path.join(args.out_dir, 'summary.md')}", flush=True)
+
+    if interrupted is not None:
+        reason = interrupted.get("reason", "")
+        if reason in ("SIGINT", "KeyboardInterrupt"):
+            return 130
+        if reason == "SIGTERM":
+            return 143
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

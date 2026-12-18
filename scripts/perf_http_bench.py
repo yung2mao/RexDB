@@ -10,6 +10,42 @@ Supports 4 benchmark modes over HTTP/1.1 (with Keep-Alive connection reuse):
   3. mixed     : Concurrent read/write mixed workload with strict response-body verification.
   4. soak-http : Sustained HTTP ingestion + periodic `/api/v1/metrics` sampling.
 
+Failure recording (all modes):
+  Every ultimately-failed request is recorded once -- transport errors (after the
+  existing 15s-timeout x 1 auto-retry is exhausted), HTTP non-200 responses, and
+  response-body verification failures (e.g. written_points mismatch / non-empty
+  rejected). One failure record:
+
+    ts_epoch_ms  int    epoch milliseconds (UTC) at the moment the failure was recorded
+    op           str    "read" | "write"
+    category     str    stable category: timeout | conn_reset | conn_refused |
+                        http_4xx | http_5xx | other
+    http_status  int?   HTTP status code when the server responded, else null
+    exception    str?   exception class name for transport errors, else null
+    detail       str    response-body snippet (first 200 bytes, control chars
+                        stripped) or the exception message
+
+  Result JSON fields:
+    failures            array of at most the first 100 records, returned sorted
+                        by ts_epoch_ms; with --multiprocess the retained slice
+                        is the first-collected merge from the workers, not
+                        guaranteed to be the globally earliest 100 failures
+    failures_total      int, the true total number of failed requests
+    failures_truncated  bool, true when failures_total > len(failures)
+    failure_counts      {category: count} for the single-sided modes
+                        (ingest / soak-http: writes; query: reads, per
+                        benchmark). In mixed mode counts are split per side into
+                        write.failure_counts and read.failure_counts instead.
+                        All six categories are always present (zeros included)
+                        and their sum equals the corresponding side's `errors`.
+
+  Counting semantics are unchanged: `errors` is still the total number of failed
+  requests, and verified_written_rows / rejected_items keep their original
+  algorithms. With zero failures `failures` is an empty array and every category
+  count is 0, but all fields still appear. With `--multiprocess`, workers
+  collect failures locally and the parent merges them and re-applies the
+  100-record cap.
+
 Example usage:
   python3 scripts/perf_http_bench.py ingest --host 127.0.0.1 --port 6655 --clients 8 --devices 100 --batch-rows 200 --batches 500 --multiprocess
   python3 scripts/perf_http_bench.py query  --host 127.0.0.1 --port 6655 --devices 100 --concurrency 8 --iterations 800 --multiprocess
@@ -32,6 +68,106 @@ from typing import Dict, List, Optional, Tuple
 
 # Default aligned base timestamp: 2025-12-16 00:00:00 UTC+8
 DEFAULT_BASE_TS_MS = 1_765_843_200_000 - 8 * 3_600_000
+
+# --- Failure recording -------------------------------------------------------
+# Stable failure categories; counts always include all of them (zeros included).
+FAILURE_CATEGORIES = ("timeout", "conn_reset", "conn_refused", "http_4xx", "http_5xx", "other")
+# Result JSON keeps at most this many individual records; everything beyond it is
+# still counted in failures_total / failure_counts.
+MAX_FAILURE_RECORDS = 100
+# Response-body snippet kept per failure record, in bytes (before control-char strip).
+MAX_FAILURE_DETAIL_BYTES = 200
+
+
+def _sanitize_detail(raw: bytes, limit: int = MAX_FAILURE_DETAIL_BYTES) -> str:
+    """Decode a byte snippet, drop control characters (C0 + DEL), keep it short."""
+    if not raw:
+        return ""
+    text = raw[:limit].decode("utf-8", errors="replace")
+    return "".join(ch for ch in text if ch >= " " and ch != "\x7f").strip()
+
+
+def classify_failure(status: int, exc: Optional[BaseException]) -> str:
+    """Map a failed request to a stable category name."""
+    if status and 400 <= status < 500:
+        return "http_4xx"
+    if status and status >= 500:
+        return "http_5xx"
+    if exc is not None:
+        if isinstance(exc, (socket.timeout, TimeoutError)):
+            return "timeout"
+        if isinstance(exc, ConnectionRefusedError):
+            return "conn_refused"
+        # Covers ConnectionResetError / ConnectionAbortedError / BrokenPipeError and
+        # http.client.RemoteDisconnected (a ConnectionResetError subclass).
+        if isinstance(exc, (ConnectionResetError, ConnectionAbortedError, BrokenPipeError)):
+            return "conn_reset"
+        return "other"
+    return "other"
+
+
+def make_failure_record(op: str, status: int, exc: Optional[BaseException], body: bytes) -> dict:
+    """Build one failure record (see module docstring for the field contract)."""
+    detail = _sanitize_detail(body)
+    if not detail and exc is not None:
+        detail = _sanitize_detail(str(exc).encode("utf-8", errors="replace"))
+    return {
+        "ts_epoch_ms": int(time.time() * 1000),
+        "op": op,
+        "category": classify_failure(status, exc),
+        "http_status": int(status) if status else None,
+        "exception": type(exc).__name__ if exc is not None else None,
+        "detail": detail,
+    }
+
+
+class FailureRecorder:
+    """Thread-safe collector for per-request failure records.
+
+    Semantics (see module docstring): every ultimately-failed request is recorded
+    exactly once; `failures` keeps the first MAX_FAILURE_RECORDS records while
+    `failures_total` counts all of them; per-category counts are tracked per op
+    ("read" / "write"), always include every category (zeros included), and sum
+    to that op's `errors` count. `merge_info` folds in the info dict of another
+    recorder (used by `--multiprocess` workers); the cap is re-applied on merge.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._records: List[dict] = []
+        self._total = 0
+        self._counts: Dict[str, Dict[str, int]] = {
+            op: {c: 0 for c in FAILURE_CATEGORIES} for op in ("read", "write")
+        }
+
+    def record(self, op: str, status: int, exc: Optional[BaseException] = None, body: bytes = b"") -> None:
+        rec = make_failure_record(op, status, exc, body)
+        with self._lock:
+            self._total += 1
+            self._counts[op][rec["category"]] += 1
+            if len(self._records) < MAX_FAILURE_RECORDS:
+                self._records.append(rec)
+
+    def merge_info(self, info: dict) -> None:
+        with self._lock:
+            self._total += info["failures_total"]
+            for rec in info["failures"]:
+                if len(self._records) < MAX_FAILURE_RECORDS:
+                    self._records.append(rec)
+            for op, counts in info["failure_counts"].items():
+                target = self._counts.setdefault(op, {c: 0 for c in FAILURE_CATEGORIES})
+                for cat, n in counts.items():
+                    target[cat] = target.get(cat, 0) + n
+
+    def info(self) -> dict:
+        with self._lock:
+            records = sorted(self._records, key=lambda rec: rec["ts_epoch_ms"])
+            return {
+                "failures": records,
+                "failures_total": self._total,
+                "failures_truncated": self._total > len(self._records),
+                "failure_counts": {op: dict(cnts) for op, cnts in self._counts.items()},
+            }
 
 
 def percentile(sorted_vals: List[float], p: float) -> float:
@@ -89,7 +225,12 @@ def verify_ilp_response(status: int, data: bytes, expected_rows: int) -> Tuple[b
 
 
 class KeepAliveClient:
-    """Reusable HTTP/1.1 Keep-Alive client with automatic transparent reconnect."""
+    """Reusable HTTP/1.1 Keep-Alive client with automatic transparent reconnect.
+
+    On transport failure the request is retried once (unchanged behavior); if the
+    final attempt also fails, `request()` returns status 0 and `self.last_exc`
+    holds the exception of that final attempt for failure recording.
+    """
 
     def __init__(self, host: str, port: int, auth: Optional[str] = None, keep_alive: bool = True, timeout: float = 15.0):
         self.host = host
@@ -99,6 +240,7 @@ class KeepAliveClient:
         self.base_headers = make_auth_header(auth)
         self.base_headers["Connection"] = "keep-alive" if keep_alive else "close"
         self.conn: Optional[http.client.HTTPConnection] = None
+        self.last_exc: Optional[Exception] = None
 
     def _ensure_conn(self) -> http.client.HTTPConnection:
         if self.conn is None:
@@ -114,6 +256,7 @@ class KeepAliveClient:
     def request(self, method: str, path: str, body: bytes = b"") -> Tuple[int, bytes, float]:
         t0 = time.perf_counter()
         last_err: Optional[Exception] = None
+        self.last_exc = None
         for attempt in range(2):
             try:
                 conn = self._ensure_conn()
@@ -129,6 +272,7 @@ class KeepAliveClient:
                 return status, data, (time.perf_counter() - t0) * 1000.0
             except Exception as exc:
                 last_err = exc
+                self.last_exc = exc
                 self.close()
                 if attempt == 1:
                     break
@@ -187,7 +331,7 @@ def fetch_metrics(host: str, port: int, auth: Optional[str]) -> Optional[dict]:
 
 
 # Top-level picklable worker functions for `--multiprocess` (Windows + Linux safe)
-def _ingest_worker(params: dict) -> Tuple[List[float], int, int, int, int]:
+def _ingest_worker(params: dict) -> Tuple[List[float], int, int, int, int, dict]:
     cid = params["cid"]
     client = KeepAliveClient(
         params["host"], params["port"], auth=params["auth"], keep_alive=params["keep_alive"]
@@ -197,6 +341,7 @@ def _ingest_worker(params: dict) -> Tuple[List[float], int, int, int, int]:
     ok_pts = 0
     errs = 0
     rejected_items = 0
+    recorder = FailureRecorder()
     fields = params["fields"]
     batch_rows = params["batch_rows"]
 
@@ -218,8 +363,9 @@ def _ingest_worker(params: dict) -> Tuple[List[float], int, int, int, int]:
             rejected_items += rej_cnt
             ok_rows += written_rows
             ok_pts += written_rows * fields
+            recorder.record("write", status, client.last_exc, data)
     client.close()
-    return lats, ok_rows, ok_pts, errs, rejected_items
+    return lats, ok_rows, ok_pts, errs, rejected_items, recorder.info()
 
 
 def _build_query_sql(name: str, device_prefix: str, dev_id: int, base_ts: int, window_ms: int) -> str:
@@ -255,24 +401,26 @@ def _build_query_sql(name: str, device_prefix: str, dev_id: int, base_ts: int, w
     raise ValueError(f"Unknown query benchmark: {name}")
 
 
-def _query_worker(params: dict) -> Tuple[List[float], int]:
+def _query_worker(params: dict) -> Tuple[List[float], int, dict]:
     wid = params["wid"]
     c = KeepAliveClient(params["host"], params["port"], auth=params["auth"], keep_alive=True)
     lats: List[float] = []
     errs = 0
+    recorder = FailureRecorder()
     per_worker = params["per_worker"]
     for i in range(per_worker):
         dev_id = (wid * per_worker + i) % params["devices"]
         sql = _build_query_sql(
             params["query_name"], params["device_prefix"], dev_id, params["base_ts"], params["window_ms"]
         ).encode("utf-8")
-        status, _, ms = c.request("POST", "/api/v1/query", sql)
+        status, data, ms = c.request("POST", "/api/v1/query", sql)
         if status == 200:
             lats.append(ms)
         else:
             errs += 1
+            recorder.record("read", status, c.last_exc, data)
     c.close()
-    return lats, errs
+    return lats, errs, recorder.info()
 
 
 def cmd_ingest(args: argparse.Namespace) -> dict:
@@ -309,14 +457,16 @@ def cmd_ingest(args: argparse.Namespace) -> dict:
     total_points = 0
     total_errors = 0
     total_rejected = 0
+    fail_rec = FailureRecorder()
 
     with pool_cls(max_workers=args.clients) as pool:
-        for lats, rows, pts, errs, rej in pool.map(_ingest_worker, worker_args):
+        for lats, rows, pts, errs, rej, finfo in pool.map(_ingest_worker, worker_args):
             all_lats.extend(lats)
             total_rows += rows
             total_points += pts
             total_errors += errs
             total_rejected += rej
+            fail_rec.merge_info(finfo)
 
     elapsed = time.perf_counter() - t0
 
@@ -326,6 +476,7 @@ def cmd_ingest(args: argparse.Namespace) -> dict:
         c.close()
 
     metrics = fetch_metrics(args.host, args.port, args.auth)
+    fail_info = fail_rec.info()
     result = {
         "mode": "ingest",
         "multiprocess": args.multiprocess,
@@ -344,6 +495,12 @@ def cmd_ingest(args: argparse.Namespace) -> dict:
         "throughput_pts_per_sec": round(total_points / max(elapsed, 1e-6), 1),
         "throughput_req_per_sec": round(len(all_lats) / max(elapsed, 1e-6), 1),
         "latency": summarize_latencies(all_lats),
+        # ingest is write-only: failure_counts below is the write side (all ops
+        # recorded here are op="write"); see module docstring.
+        "failure_counts": fail_info["failure_counts"]["write"],
+        "failures": fail_info["failures"],
+        "failures_total": fail_info["failures_total"],
+        "failures_truncated": fail_info["failures_truncated"],
         "metrics_after": metrics,
     }
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -393,14 +550,23 @@ def cmd_query(args: argparse.Namespace) -> dict:
         t0 = time.perf_counter()
         all_lats: List[float] = []
         total_errs = 0
+        fail_rec = FailureRecorder()
         with pool_cls(max_workers=args.concurrency) as pool:
-            for l, e in pool.map(_query_worker, worker_args):
+            for l, e, finfo in pool.map(_query_worker, worker_args):
                 all_lats.extend(l)
                 total_errs += e
+                fail_rec.merge_info(finfo)
         elapsed = time.perf_counter() - t0
+        fail_info = fail_rec.info()
         summary["benchmarks"][name] = {
             "qps": round(len(all_lats) / max(elapsed, 1e-6), 1),
             "errors": total_errs,
+            # query is read-only: failure_counts below is the read side; see
+            # module docstring.
+            "failure_counts": fail_info["failure_counts"]["read"],
+            "failures": fail_info["failures"],
+            "failures_total": fail_info["failures_total"],
+            "failures_truncated": fail_info["failures_truncated"],
             "latency": summarize_latencies(all_lats),
         }
 
@@ -418,6 +584,7 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
     write_rejected = 0
     read_errs = 0
     lock = threading.Lock()
+    fail_rec = FailureRecorder()
 
     def writer_fn(wid: int) -> None:
         nonlocal write_rows, write_pts, write_errs, write_rejected
@@ -427,6 +594,7 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
         local_pts = 0
         local_errs = 0
         local_rej = 0
+        local_fail = FailureRecorder()
         seq = 0
         while not stop_event.is_set():
             dev_id = (wid + seq * args.writers) % args.devices
@@ -441,6 +609,7 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
             else:
                 local_errs += 1
                 local_rej += rej
+                local_fail.record("write", status, c.last_exc, data)
             local_rows += written
             local_pts += written * args.fields
             seq += 1
@@ -451,12 +620,14 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
             write_pts += local_pts
             write_errs += local_errs
             write_rejected += local_rej
+            fail_rec.merge_info(local_fail.info())
 
     def reader_fn(rid: int) -> None:
         nonlocal read_errs
         c = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
         local_lats: List[float] = []
         local_errs = 0
+        local_fail = FailureRecorder()
         i = 0
         end_ts = args.base_ts + 86_400_000
         while not stop_event.is_set():
@@ -468,16 +639,18 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
                     f"SELECT AVG(power_kw) FROM {args.device_prefix}.inv_{dev_id:04d} "
                     f"WHERE time >= {args.base_ts} AND time <= {end_ts} GROUP BY TIME(15m)"
                 )
-            status, _, ms = c.request("POST", "/api/v1/query", sql.encode("utf-8"))
+            status, data, ms = c.request("POST", "/api/v1/query", sql.encode("utf-8"))
             if status == 200:
                 local_lats.append(ms)
             else:
                 local_errs += 1
+                local_fail.record("read", status, c.last_exc, data)
             i += 1
         c.close()
         with lock:
             read_lats.extend(local_lats)
             read_errs += local_errs
+            fail_rec.merge_info(local_fail.info())
 
     # Warm up devices so initial reads find registered schemas
     warm = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
@@ -504,6 +677,7 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
     elapsed = time.perf_counter() - t0
 
     metrics = fetch_metrics(args.host, args.port, args.auth)
+    fail_info = fail_rec.info()
     result = {
         "mode": "mixed",
         "writers": args.writers,
@@ -515,13 +689,18 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
             "throughput_pts_per_sec": round(write_pts / max(elapsed, 1e-6), 1),
             "errors": write_errs,
             "rejected_items": write_rejected,
+            "failure_counts": fail_info["failure_counts"]["write"],
             "latency": summarize_latencies(write_lats),
         },
         "read": {
             "qps": round(len(read_lats) / max(elapsed, 1e-6), 1),
             "errors": read_errs,
+            "failure_counts": fail_info["failure_counts"]["read"],
             "latency": summarize_latencies(read_lats),
         },
+        "failures": fail_info["failures"],
+        "failures_total": fail_info["failures_total"],
+        "failures_truncated": fail_info["failures_truncated"],
         "metrics_after": metrics,
     }
     print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -535,10 +714,12 @@ def cmd_soak_http(args: argparse.Namespace) -> dict:
     total_errs = 0
     total_rejected = 0
     lock = threading.Lock()
+    fail_rec = FailureRecorder()
 
     def writer_fn(wid: int) -> None:
         nonlocal total_rows, total_pts, total_errs, total_rejected
         c = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
+        local_fail = FailureRecorder()
         seq = 0
         while not stop_event.is_set():
             dev_id = (wid + seq * args.clients) % args.devices
@@ -548,6 +729,8 @@ def cmd_soak_http(args: argparse.Namespace) -> dict:
             )
             status, data, _ = c.request("POST", "/api/v1/write/ilp", payload)
             ok, written, rej = verify_ilp_response(status, data, args.batch_rows)
+            if not ok:
+                local_fail.record("write", status, c.last_exc, data)
             with lock:
                 total_rows += written
                 total_pts += written * args.fields
@@ -556,6 +739,8 @@ def cmd_soak_http(args: argparse.Namespace) -> dict:
                     total_rejected += rej
             seq += 1
         c.close()
+        with lock:
+            fail_rec.merge_info(local_fail.info())
 
     threads = [threading.Thread(target=writer_fn, args=(w,)) for w in range(args.clients)]
     t0 = time.perf_counter()
@@ -590,6 +775,7 @@ def cmd_soak_http(args: argparse.Namespace) -> dict:
         t.join()
     elapsed = time.perf_counter() - t0
 
+    fail_info = fail_rec.info()
     result = {
         "mode": "soak-http",
         "duration_sec": round(elapsed, 2),
@@ -599,6 +785,12 @@ def cmd_soak_http(args: argparse.Namespace) -> dict:
         "total_points": total_pts,
         "errors": total_errs,
         "rejected_items": total_rejected,
+        # soak-http is write-only: failure_counts below is the write side; see
+        # module docstring.
+        "failure_counts": fail_info["failure_counts"]["write"],
+        "failures": fail_info["failures"],
+        "failures_total": fail_info["failures_total"],
+        "failures_truncated": fail_info["failures_truncated"],
         "avg_throughput_pts_per_sec": round(total_pts / max(elapsed, 1e-6), 1),
         "samples": samples,
     }
