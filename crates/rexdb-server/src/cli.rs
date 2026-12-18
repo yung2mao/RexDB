@@ -188,6 +188,15 @@ pub fn validate_bind_addr(addr: &str) -> Result<(), String> {
         .map_err(|e| format!("invalid --bind address '{addr}': {e}"))
 }
 
+/// Rejects `max_rps_per_tenant = 0`, which would silently deny every request (H4).
+pub fn validate_rate_limit(max_rps_per_tenant: Option<u32>) -> Result<(), String> {
+    if max_rps_per_tenant == Some(0) {
+        Err("max_rps_per_tenant must be > 0; unset it to disable rate limiting".to_string())
+    } else {
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +318,14 @@ mod tests {
         let err = validate_bind_addr("not a valid address").unwrap_err();
         assert!(err.contains("invalid --bind address"), "err={err}");
         assert!(validate_bind_addr("999.999.1.1:1").is_err());
+    }
+
+    #[test]
+    fn test_h4_zero_rate_limit_rejected_with_exact_message() {
+        let err = validate_rate_limit(Some(0)).unwrap_err();
+        assert_eq!(err, "max_rps_per_tenant must be > 0; unset it to disable rate limiting");
+        assert!(validate_rate_limit(None).is_ok());
+        assert!(validate_rate_limit(Some(1)).is_ok());
+        assert!(validate_rate_limit(Some(5_000)).is_ok());
     }
 }

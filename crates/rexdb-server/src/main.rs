@@ -237,6 +237,10 @@ fn main() {
         eprintln!("rexdb-server: {msg}");
         process::exit(2);
     }
+    if let Err(msg) = cli::validate_rate_limit(max_rps_per_tenant) {
+        eprintln!("rexdb-server: {msg}");
+        process::exit(2);
+    }
 
     let engine_cfg = EngineConfig {
         max_memory_bytes: max_memory_mb * 1024 * 1024,

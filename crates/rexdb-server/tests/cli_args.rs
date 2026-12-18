@@ -63,3 +63,31 @@ fn test_h2_bad_args_exit_2_without_touching_data_dir() {
     }
     assert!(!dir.exists(), "bad arguments must not create the data dir");
 }
+
+#[test]
+fn test_h4_zero_rate_limit_exit_2_from_cli_and_config() {
+    let dir = std::env::temp_dir().join("rexdb_h4_zero_rps");
+    let _ = std::fs::remove_dir_all(&dir);
+    let dir_str = dir.to_str().unwrap().to_string();
+
+    // Via CLI flag
+    let (code, _, err) = run(&["--max-rps-per-tenant", "0", "--data-dir", &dir_str]);
+    assert_eq!(code, 2, "err={err}");
+    assert_eq!(
+        err.trim(),
+        "rexdb-server: max_rps_per_tenant must be > 0; unset it to disable rate limiting",
+        "stderr must carry the exact H4 message"
+    );
+
+    // Via config file
+    let cfg_path = dir.with_extension("conf");
+    std::fs::write(&cfg_path, "max_rps_per_tenant = 0\n").unwrap();
+    let (code, _, err) = run(&["--config", cfg_path.to_str().unwrap()]);
+    assert_eq!(code, 2, "err={err}");
+    assert!(err.contains("max_rps_per_tenant must be > 0"), "err={err}");
+
+    // Non-numeric values are parse errors with the same exit code.
+    let (code, _, err) = run(&["--max-rps-per-tenant", "0.5", "--data-dir", &dir_str]);
+    assert_eq!(code, 2, "err={err}");
+    assert!(!dir.exists(), "rejections must happen before opening the data dir");
+}
