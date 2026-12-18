@@ -35,6 +35,7 @@ case "${REQ_TARGET}" in
 esac
 
 mkdir -p "${OUT_DIR}"
+OUT_DIR="$(cd "${OUT_DIR}" && pwd)"
 
 sha256_file() {
   local file="$1"
@@ -75,6 +76,8 @@ for target in "${TARGETS[@]}"; do
   if [[ "${STRIP_BIN}" == "1" ]]; then
     if [[ "${target}" == "aarch64-unknown-linux-musl" ]] && command -v aarch64-linux-musl-strip >/dev/null 2>&1; then
       aarch64-linux-musl-strip "${dst_bin}" || true
+    elif [[ "${target}" == "aarch64-unknown-linux-musl" ]] && command -v aarch64-linux-gnu-strip >/dev/null 2>&1; then
+      aarch64-linux-gnu-strip "${dst_bin}" || true
     elif command -v strip >/dev/null 2>&1 && [[ "$(uname -m)" == "${target%%-*}" ]]; then
       strip "${dst_bin}" || true
     fi
