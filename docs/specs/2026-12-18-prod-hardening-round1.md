@@ -72,7 +72,7 @@
 
 - `grant-role <用户不存在> ...`：stderr 输出 `user not found: <名字>`，退出码 1，不做任何修改。
 - `create-user <已存在>`：stderr 输出 `user already exists: <名字>`，退出码 1，已有用户的密码与角色保持原样。重置密码走新的 `set-password <用户> <角色参数>` 语义时，不改动角色；若实现成本明显偏高，可以只做“已存在则报错”，并在交付里说明。
-- `revoke-role` 对不存在的用户：同 `grant-role`。
+- `revoke-role` 对不存在的用户：同 `grant-role`。更正（2026-12-18）：现 CLI 并没有 `revoke-role` 子命令，本条对现有 CLI 不适用；将来新增时必须同样检查。`set-password` 不纳入本轮，`create-user` 遇到已存在的用户直接报错。
 - 现有成功路径的输出格式不变。
 
 ### H7 曲线查询响应
