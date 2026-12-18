@@ -1,0 +1,74 @@
+{
+  "mode": "mixed",
+  "writers": 6,
+  "readers": 4,
+  "duration_sec": 120.03,
+  "write": {
+    "verified_written_rows": 5749600,
+    "total_points": 34497600,
+    "throughput_pts_per_sec": 287408.7,
+    "errors": 0,
+    "rejected_items": 0,
+    "latency": {
+      "count": 57496,
+      "avg_ms": 12.197,
+      "p50_ms": 4.864,
+      "p95_ms": 35.417,
+      "p99_ms": 110.994,
+      "max_ms": 1653.235
+    }
+  },
+  "read": {
+    "qps": 2638.7,
+    "errors": 0,
+    "latency": {
+      "count": 316724,
+      "avg_ms": 1.51,
+      "p50_ms": 0.968,
+      "p95_ms": 4.465,
+      "p99_ms": 6.895,
+      "max_ms": 131.428
+    }
+  },
+  "metrics_after": {
+    "max_memory_bytes": 268435456,
+    "total_used_bytes": 48808256,
+    "effective_used_bytes": 67090209,
+    "watermark_level": "Normal",
+    "global_allocator_active": true,
+    "heap_allocated_bytes": 67090209,
+    "heap_peak_bytes": 125189279,
+    "pools": {
+      "write_buffer": {
+        "used": 44916000,
+        "limit": 107374182
+      },
+      "meta_index": {
+        "used": 3892256,
+        "limit": 53687091
+      },
+      "query_exec": {
+        "used": 0,
+        "limit": 80530636
+      },
+      "compaction": {
+        "used": 0,
+        "limit": 26843545
+      }
+    },
+    "wal": {
+      "total_batches": 57596,
+      "total_fsyncs": 35667,
+      "sync_mode": "Sync"
+    },
+    "disk": {
+      "mode": "Normal",
+      "available_bytes": 43035332608,
+      "total_bytes": 96034463744
+    },
+    "active_files": 10,
+    "device_count": 100,
+    "table_count": 0,
+    "template_count": 100
+  }
+}

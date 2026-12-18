@@ -1,0 +1,5 @@
+bert.localdomain
+192.168.20.108 172.17.0.1 
+    inet 127.0.0.1/8 scope host lo
+    inet 192.168.20.108/23 brd 192.168.21.255 scope global noprefixroute dynamic ens18
+    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0

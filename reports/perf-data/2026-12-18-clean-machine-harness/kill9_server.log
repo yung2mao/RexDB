@@ -1,0 +1,2 @@
+RexDB server listening on http://127.0.0.1:52832 (data_dir=C:\Users\taixian\AppData\Local/Temp/rexdb_kill9/data, max_memory=256MB, auth=false, console=false, compact_interval=15s, ttl_interval=0s, max_rps_per_tenant=None)
+RexDB server listening on http://127.0.0.1:52952 (data_dir=C:\Users\taixian\AppData\Local/Temp/rexdb_kill9/data, max_memory=256MB, auth=false, console=false, compact_interval=15s, ttl_interval=0s, max_rps_per_tenant=None)

@@ -1,0 +1,32 @@
+# survey item: 03_disk
+# remote command: lsblk -d -o NAME,SIZE,ROTA,TYPE,MODEL; echo ---LSBLK-FULL---; lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINT; echo ---DF-HT---; df -hT; echo ---ROTATIONAL---; grep -H . /sys/block/*/queue/rotational
+# captured: 2026-12-18T06:05:22Z
+# ---
+NAME  SIZE ROTA TYPE MODEL
+sr0   4.3G    1 rom  DVD-ROM         
+vda   500G    1 disk 
+---LSBLK-FULL---
+NAME                   SIZE TYPE FSTYPE      MOUNTPOINT
+sr0                    4.3G rom  iso9660     
+vda                    500G disk             
+├─vda1                   1G part xfs         /boot
+└─vda2                 499G part LVM2_member 
+  ├─centos_bert-root    50G lvm  xfs         /
+  ├─centos_bert-swap  15.8G lvm  swap        [SWAP]
+  └─centos_bert-home 433.2G lvm  xfs         /home
+---DF-HT---
+文件系统                     类型      容量  已用  可用 已用% 挂载点
+/dev/mapper/centos_bert-root xfs        50G  5.3G   45G   11% /
+devtmpfs                     devtmpfs   16G     0   16G    0% /dev
+tmpfs                        tmpfs      16G     0   16G    0% /dev/shm
+tmpfs                        tmpfs      16G  9.2M   16G    1% /run
+tmpfs                        tmpfs      16G     0   16G    0% /sys/fs/cgroup
+/dev/vda1                    xfs      1014M  145M  870M   15% /boot
+/dev/mapper/centos_bert-home xfs       434G   33M  433G    1% /home
+tmpfs                        tmpfs     3.2G     0  3.2G    0% /run/user/0
+---ROTATIONAL---
+/sys/block/dm-0/queue/rotational:1
+/sys/block/dm-1/queue/rotational:1
+/sys/block/dm-2/queue/rotational:1
+/sys/block/sr0/queue/rotational:1
+/sys/block/vda/queue/rotational:1

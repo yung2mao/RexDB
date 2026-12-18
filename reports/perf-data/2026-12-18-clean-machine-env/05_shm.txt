@@ -1,0 +1,8 @@
+# survey item: 05_shm
+# remote command: df -h /dev/shm; echo ---MOUNT-OPTS---; grep ' /dev/shm ' /proc/mounts
+# captured: 2026-12-18T06:05:25Z
+# ---
+文件系统        容量  已用  可用 已用% 挂载点
+tmpfs            16G     0   16G    0% /dev/shm
+---MOUNT-OPTS---
+tmpfs /dev/shm tmpfs rw,seclabel,nosuid,nodev 0 0

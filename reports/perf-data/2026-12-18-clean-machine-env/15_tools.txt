@@ -1,0 +1,15 @@
+# survey item: 15_tools
+# remote command: for t in taskset vmstat mpstat git tar curl gzip sha256sum systemd-analyze timeout; do printf '%s: ' $t; which $t || echo MISSING; done
+# captured: 2026-12-18T06:05:43Z
+# ---
+which: no mpstat in (/root/.cargo/bin:/opt/miniconda3/bin:/usr/local/go/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin)
+taskset: /usr/bin/taskset
+vmstat: /usr/bin/vmstat
+mpstat: MISSING
+git: /opt/miniconda3/bin/git
+tar: /usr/bin/tar
+curl: /opt/miniconda3/bin/curl
+gzip: /usr/bin/gzip
+sha256sum: /usr/bin/sha256sum
+systemd-analyze: /usr/bin/systemd-analyze
+timeout: /usr/bin/timeout

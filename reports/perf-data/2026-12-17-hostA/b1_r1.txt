@@ -1,0 +1,18 @@
+cpus: 8 | loadavg: ['1.47', '1.28', '1.23']
+
+===== run 1/1: exit=0 wall=0.351s user=0.329s sys=0.015s max_rss=8.2 MiB =====
+=== RexDB M1 Energy Benchmark ===
+Dataset: 50 PV inverters x 17280 rows (24h @ 5s) x 6 columns = 5184000 data points
+
+--- Write & Compression Results ---
+Write time:           323.65 ms (16017331 points/sec)
+Raw binary size:      44.50 MB
+Total .rxf file size: 3.80 MB (Data: 2.31 MB | Rollup 1m+15m: 1.48 MB | Index: 14.11 KB)
+Compression ratio:    11.72x total (Data-only: 19.29x)
+
+--- Query Results (File open + index load: 0.59 ms) ---
+Zero-decode LAST(total_kwh): 0.001 ms -> ts=1765900795000, val=15381.910 kWh
+All 50 devices 24h 1m  rollup: 11.09 ms (72000 buckets)
+All 50 devices 24h 5m  rollup: 8.92 ms (14400 buckets)
+All 50 devices 24h 15m rollup: 0.63 ms (4800 buckets)
+All 50 devices 24h 1h  rollup: 0.63 ms (1200 buckets)

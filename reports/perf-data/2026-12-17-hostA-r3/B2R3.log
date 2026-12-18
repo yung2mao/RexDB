@@ -1,0 +1,41 @@
+[19:47:33] b2r3_ka_r1 ready (pid 25654, waited ~1s)
+[19:47:33] --- b2r3_ka_r1 start: loadavg(1/5/10)=1.94/1.45/1.33 ---
+[19:47:42] b2r3_ka_r1 exit=0: loadavg(1/5/10)=2.70/1.63/1.39
+[19:47:42] b2r3_ka_r1 server: VmHWM: 111156 kB;VmRSS: 40508 kB;
+[19:47:46] b2r3_close_r2 ready (pid 25893, waited ~2s)
+[19:47:46] --- b2r3_close_r2 start: loadavg(1/5/10)=2.56/1.62/1.39 ---
+[19:47:59] b2r3_close_r2 exit=0: loadavg(1/5/10)=3.31/1.81/1.45
+[19:47:59] b2r3_close_r2 server: VmHWM: 135732 kB;VmRSS: 23140 kB;
+[19:48:02] b2r3_ka_r3 ready (pid 26181, waited ~1s)
+[19:48:02] --- b2r3_ka_r3 start: loadavg(1/5/10)=3.13/1.80/1.45 ---
+[19:48:17] b2r3_ka_r3 exit=0: loadavg(1/5/10)=3.96/2.05/1.54
+[19:48:17] b2r3_ka_r3 server: VmHWM: 122760 kB;VmRSS: 21448 kB;
+[19:48:21] b2r3_close_r4 ready (pid 26453, waited ~1s)
+[19:48:21] --- b2r3_close_r4 start: loadavg(1/5/10)=3.72/2.04/1.54 ---
+[19:48:28] b2r3_close_r4 exit=0: loadavg(1/5/10)=3.66/2.05/1.54
+[19:48:28] b2r3_close_r4 server: VmHWM: 134128 kB;VmRSS: 24396 kB;
+[19:48:31] b2r3_ka_r5 ready (pid 26650, waited ~1s)
+[19:48:31] --- b2r3_ka_r5 start: loadavg(1/5/10)=3.45/2.04/1.54 ---
+[19:48:38] b2r3_ka_r5 exit=0: loadavg(1/5/10)=3.57/2.08/1.56
+[19:48:38] b2r3_ka_r5 server: VmHWM: 107980 kB;VmRSS: 22728 kB;
+[19:48:41] b2r3_close_r6 ready (pid 26866, waited ~1s)
+[19:48:41] --- b2r3_close_r6 start: loadavg(1/5/10)=3.37/2.07/1.56 ---
+[19:48:50] b2r3_close_r6 exit=0: loadavg(1/5/10)=3.24/2.08/1.57
+[19:48:50] b2r3_close_r6 server: VmHWM: 141316 kB;VmRSS: 21560 kB;
+[19:48:53] b2r3_ka_r7 ready (pid 27049, waited ~1s)
+[19:48:53] --- b2r3_ka_r7 start: loadavg(1/5/10)=3.24/2.08/1.57 ---
+[19:49:02] b2r3_ka_r7 exit=0: loadavg(1/5/10)=4.22/2.33/1.65
+[19:49:02] b2r3_ka_r7 server: VmHWM: 107964 kB;VmRSS: 26716 kB;
+[19:49:05] b2r3_close_r8 ready (pid 27250, waited ~0s)
+[19:49:05] --- b2r3_close_r8 start: loadavg(1/5/10)=3.96/2.30/1.65 ---
+[19:49:10] b2r3_close_r8 exit=0: loadavg(1/5/10)=4.36/2.41/1.69
+[19:49:10] b2r3_close_r8 server: VmHWM: 139568 kB;VmRSS: 23476 kB;
+[19:49:13] b2r3_ka_r9 ready (pid 27398, waited ~1s)
+[19:49:13] --- b2r3_ka_r9 start: loadavg(1/5/10)=4.36/2.41/1.69 ---
+[19:49:23] b2r3_ka_r9 exit=0: loadavg(1/5/10)=4.53/2.52/1.73
+[19:49:23] b2r3_ka_r9 server: VmHWM: 120156 kB;VmRSS: 27464 kB;
+[19:49:25] b2r3_close_r10 ready (pid 27561, waited ~0s)
+[19:49:25] --- b2r3_close_r10 start: loadavg(1/5/10)=4.25/2.49/1.72 ---
+[19:49:35] b2r3_close_r10 exit=0: loadavg(1/5/10)=4.35/2.57/1.76
+[19:49:35] b2r3_close_r10 server: VmHWM: 118148 kB;VmRSS: 27656 kB;
+[19:49:37] STAGE B2 DONE

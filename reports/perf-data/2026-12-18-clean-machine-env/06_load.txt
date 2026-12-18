@@ -1,0 +1,49 @@
+# survey item: 06_load
+# remote command: uptime; echo ---PROC-LOADAVG---; cat /proc/loadavg; echo ---TOP---; top -bn1 | head -25; echo ---PS-TOPCPU---; ps aux --sort=-%cpu | head -15
+# captured: 2026-12-18T06:05:26Z
+# ---
+ 14:05:27 up  1:50,  1 user,  load average: 0.02, 0.03, 0.05
+---PROC-LOADAVG---
+0.02 0.03 0.05 1/262 3494
+---TOP---
+top - 14:05:27 up  1:50,  1 user,  load average: 0.02, 0.03, 0.05
+Tasks: 212 total,   1 running, 211 sleeping,   0 stopped,   0 zombie
+%Cpu(s):  0.0 us,  0.7 sy,  0.0 ni, 99.3 id,  0.0 wa,  0.0 hi,  0.0 si,  0.0 st
+KiB Mem : 32778596 total, 27033184 free,   447072 used,  5298340 buff/cache
+KiB Swap: 16515068 total, 16515068 free,        0 used. 31758684 avail Mem 
+
+  PID USER      PR  NI    VIRT    RES    SHR S  %CPU %MEM     TIME+ COMMAND
+ 3495 root      20   0  162116   2180   1524 R   6.2  0.0   0:00.01 top
+    1 root      20   0  194616   7668   4184 S   0.0  0.0   0:02.71 systemd
+    2 root      20   0       0      0      0 S   0.0  0.0   0:00.01 kthreadd
+    3 root      20   0       0      0      0 S   0.0  0.0   0:00.03 ksoftirqd/0
+    5 root       0 -20       0      0      0 S   0.0  0.0   0:00.00 kworker/0:+
+    6 root      20   0       0      0      0 S   0.0  0.0   0:00.92 kworker/u3+
+    7 root      rt   0       0      0      0 S   0.0  0.0   0:00.00 migration/0
+    8 root      20   0       0      0      0 S   0.0  0.0   0:00.00 rcu_bh
+    9 root      20   0       0      0      0 S   0.0  0.0   0:00.85 rcu_sched
+   10 root       0 -20       0      0      0 S   0.0  0.0   0:00.00 lru-add-dr+
+   11 root      rt   0       0      0      0 S   0.0  0.0   0:00.02 watchdog/0
+   12 root      rt   0       0      0      0 S   0.0  0.0   0:00.02 watchdog/1
+   13 root      rt   0       0      0      0 S   0.0  0.0   0:00.01 migration/1
+   14 root      20   0       0      0      0 S   0.0  0.0   0:00.00 ksoftirqd/1
+   16 root       0 -20       0      0      0 S   0.0  0.0   0:00.00 kworker/1:+
+   17 root      rt   0       0      0      0 S   0.0  0.0   0:00.02 watchdog/2
+   18 root      rt   0       0      0      0 S   0.0  0.0   0:00.01 migration/2
+   19 root      20   0       0      0      0 S   0.0  0.0   0:00.00 ksoftirqd/2
+---PS-TOPCPU---
+USER       PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND
+root         1  0.0  0.0 194616  7668 ?        Ss   12:15   0:02 /usr/lib/systemd/systemd --switched-root --system --deserialize 22
+root         2  0.0  0.0      0     0 ?        S    12:15   0:00 [kthreadd]
+root         3  0.0  0.0      0     0 ?        S    12:15   0:00 [ksoftirqd/0]
+root         5  0.0  0.0      0     0 ?        S<   12:15   0:00 [kworker/0:0H]
+root         6  0.0  0.0      0     0 ?        S    12:15   0:00 [kworker/u32:0]
+root         7  0.0  0.0      0     0 ?        S    12:15   0:00 [migration/0]
+root         8  0.0  0.0      0     0 ?        S    12:15   0:00 [rcu_bh]
+root         9  0.0  0.0      0     0 ?        S    12:15   0:00 [rcu_sched]
+root        10  0.0  0.0      0     0 ?        S<   12:15   0:00 [lru-add-drain]
+root        11  0.0  0.0      0     0 ?        S    12:15   0:00 [watchdog/0]
+root        12  0.0  0.0      0     0 ?        S    12:15   0:00 [watchdog/1]
+root        13  0.0  0.0      0     0 ?        S    12:15   0:00 [migration/1]
+root        14  0.0  0.0      0     0 ?        S    12:15   0:00 [ksoftirqd/1]
+root        16  0.0  0.0      0     0 ?        S<   12:15   0:00 [kworker/1:0H]

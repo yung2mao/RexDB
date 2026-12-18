@@ -1,0 +1,55 @@
+[17:44:34] --- b2_ka_r1 start: loadavg(1/5/10)=1.40/1.27/1.22 ---
+[17:44:49] b2_ka_r1 bench exit=0: loadavg(1/5/10)=1.61/1.32/1.24
+[17:44:49] b2_ka_r1 server: VmHWM: 117748 kB;VmRSS: 22756 kB;Threads: 68;
+[17:44:55] --- b2_close_r1 start: loadavg(1/5/10)=1.56/1.32/1.24 ---
+[17:45:10] b2_close_r1 bench exit=0: loadavg(1/5/10)=1.93/1.41/1.27
+[17:45:10] b2_close_r1 server: VmHWM: 135560 kB;VmRSS: 25120 kB;Threads: 68;
+[17:45:15] --- b2_ka_r2 start: loadavg(1/5/10)=1.86/1.41/1.27 ---
+[17:45:28] b2_ka_r2 bench exit=0: loadavg(1/5/10)=2.03/1.47/1.30
+[17:45:28] b2_ka_r2 server: VmHWM: 121712 kB;VmRSS: 24644 kB;Threads: 68;
+[17:45:33] --- b2_close_r2 start: loadavg(1/5/10)=1.95/1.46/1.29 ---
+[17:45:44] b2_close_r2 bench exit=0: loadavg(1/5/10)=2.03/1.49/1.31
+[17:45:44] b2_close_r2 server: VmHWM: 142684 kB;VmRSS: 23660 kB;Threads: 68;
+[17:45:49] --- b2_ka_r3 start: loadavg(1/5/10)=1.95/1.49/1.31 ---
+[17:46:06] b2_ka_r3 bench exit=0: loadavg(1/5/10)=2.18/1.56/1.33
+[17:46:06] b2_ka_r3 server: VmHWM: 118016 kB;VmRSS: 29472 kB;Threads: 68;
+[17:46:11] --- b2_close_r3 start: loadavg(1/5/10)=2.09/1.55/1.33 ---
+[17:46:21] b2_close_r3 bench exit=0: loadavg(1/5/10)=2.71/1.70/1.38
+[17:46:21] b2_close_r3 server: VmHWM: 143700 kB;VmRSS: 23632 kB;Threads: 68;
+[17:46:24] STAGE B2 DONE
+[17:53:07] --- b2_ka_r4 start: loadavg(1/5/10)=1.61/2.14/1.73 ---
+[17:53:23] b2_ka_r4 bench exit=0: loadavg(1/5/10)=2.89/2.41/1.82
+[17:53:23] b2_ka_r4 server: VmHWM: 115640 kB;VmRSS: 21228 kB;Threads: 68;
+[17:53:28] --- b2_close_r4 start: loadavg(1/5/10)=2.74/2.38/1.82 ---
+[17:53:42] b2_close_r4 bench exit=0: loadavg(1/5/10)=3.30/2.52/1.87
+[17:53:42] b2_close_r4 server: VmHWM: 143080 kB;VmRSS: 21376 kB;Threads: 68;
+[17:53:47] --- b2_ka_r5 start: loadavg(1/5/10)=3.11/2.49/1.86 ---
+[17:54:00] b2_ka_r5 bench exit=0: loadavg(1/5/10)=3.01/2.50/1.88
+[17:54:00] b2_ka_r5 server: VmHWM: 122236 kB;VmRSS: 21568 kB;Threads: 68;
+[17:54:05] --- b2_close_r5 start: loadavg(1/5/10)=2.93/2.49/1.88 ---
+[17:54:15] b2_close_r5 bench exit=0: loadavg(1/5/10)=3.10/2.54/1.90
+[17:54:15] b2_close_r5 server: VmHWM: 137556 kB;VmRSS: 24040 kB;Threads: 68;
+[17:54:20] --- b2_ka_r6 start: loadavg(1/5/10)=2.93/2.52/1.89 ---
+[17:54:32] b2_ka_r6 bench exit=0: loadavg(1/5/10)=3.42/2.63/1.94
+[17:54:32] b2_ka_r6 server: VmHWM: 124204 kB;VmRSS: 24468 kB;Threads: 68;
+[17:54:37] --- b2_close_r6 start: loadavg(1/5/10)=3.23/2.60/1.93 ---
+[17:54:38] b2_close_r6 bench exit=0: loadavg(1/5/10)=3.29/2.63/1.94
+[17:54:38] b2_close_r6 server: VmHWM: 840 kB;VmRSS: 840 kB;Threads: 1;
+[17:54:43] --- b2_ka_r7 start: loadavg(1/5/10)=3.11/2.60/1.94 ---
+[17:54:51] b2_ka_r7 bench exit=0: loadavg(1/5/10)=3.58/2.71/1.98
+[17:54:51] b2_ka_r7 server: VmHWM: 119308 kB;VmRSS: 19176 kB;Threads: 68;
+[17:54:56] --- b2_close_r7 start: loadavg(1/5/10)=3.37/2.68/1.97 ---
+[17:55:05] b2_close_r7 bench exit=0: loadavg(1/5/10)=3.16/2.66/1.97
+[17:55:05] b2_close_r7 server: VmHWM: 135360 kB;VmRSS: 23688 kB;Threads: 68;
+[17:55:10] --- b2_ka_r8 start: loadavg(1/5/10)=2.99/2.63/1.97 ---
+[17:55:17] b2_ka_r8 bench exit=0: loadavg(1/5/10)=2.99/2.64/1.97
+[17:55:17] b2_ka_r8 server: VmHWM: 115900 kB;VmRSS: 22764 kB;Threads: 68;
+[17:55:22] --- b2_close_r8 start: loadavg(1/5/10)=2.83/2.61/1.97 ---
+[17:55:28] b2_close_r8 bench exit=0: loadavg(1/5/10)=2.94/2.64/1.98
+[17:55:28] b2_close_r8 server: VmHWM: 132312 kB;VmRSS: 25956 kB;Threads: 68;
+[17:55:32] STAGE B2 DONE
+[18:05:46] b2_close_r9 server ready after ~1s (pid 6464)
+[18:05:46] --- b2_close_r9 start: loadavg(1/5/10)=1.46/1.34/1.56 ---
+[18:05:49] b2_close_r9 bench exit=0: loadavg(1/5/10)=2.38/1.53/1.62
+[18:05:49] b2_close_r9 server: VmHWM: 118768 kB;VmRSS: 27948 kB;Threads: 68;
+[18:05:53] STAGE B2 DONE

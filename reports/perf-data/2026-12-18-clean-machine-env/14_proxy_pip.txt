@@ -1,0 +1,15 @@
+# survey item: 14_proxy_pip
+# remote command: env | grep -i proxy; echo proxy_grep_rc=$?; echo ---PIP-CONFIG---; pip3 config list; echo ---DOCKER-REGISTRY-MIRRORS---; docker info 2>/dev/null | grep -A5 -i mirror
+# captured: 2026-12-18T06:05:42Z
+# ---
+GOPROXY=https://goproxy.cn,direct
+proxy_grep_rc=0
+---PIP-CONFIG---
+global.index-url='https://pypi.tuna.tsinghua.edu.cn/simple'
+---DOCKER-REGISTRY-MIRRORS---
+ Registry Mirrors:
+  https://docker.1ms.run/
+  https://docker.m.daocloud.io/
+  https://dockerproxy.net/
+ Live Restore Enabled: false
+

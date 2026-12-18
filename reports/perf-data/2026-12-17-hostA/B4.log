@@ -1,0 +1,5 @@
+[17:48:30] --- B4 start: loadavg(1/5/10)=1.24/1.47/1.34 ---
+[17:50:33] B4 bench exit=0: loadavg(1/5/10)=4.43/2.65/1.79
+[17:50:36] data files after B4: 49 .rxf, 91M
+[17:50:36] b4 server: VmHWM: 134420 kB;VmRSS: 91292 kB;Threads: 68;
+[17:50:36] STAGE B4 DONE

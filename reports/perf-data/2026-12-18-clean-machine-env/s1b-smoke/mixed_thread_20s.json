@@ -1,0 +1,137 @@
+{
+  "mode": "mixed",
+  "client_mode": "thread",
+  "writers": 6,
+  "readers": 4,
+  "client_worker_terminated": 0,
+  "duration_sec": 20.024,
+  "write": {
+    "verified_written_rows": 1421200,
+    "total_points": 8527200,
+    "throughput_pts_per_sec": 425843.9,
+    "errors": 0,
+    "rejected_items": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 14212,
+      "avg_ms": 7.871,
+      "p50_ms": 7.31,
+      "p95_ms": 13.85,
+      "p99_ms": 17.932,
+      "max_ms": 38.026
+    }
+  },
+  "read": {
+    "qps": 600.0,
+    "errors": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 12015,
+      "avg_ms": 6.649,
+      "p50_ms": 6.189,
+      "p95_ms": 13.076,
+      "p99_ms": 17.489,
+      "max_ms": 37.916
+    },
+    "last": {
+      "count": 6009,
+      "qps": 300.1,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 6009,
+        "avg_ms": 5.452,
+        "p50_ms": 5.052,
+        "p95_ms": 11.094,
+        "p99_ms": 14.327,
+        "max_ms": 27.069
+      }
+    },
+    "agg": {
+      "count": 6006,
+      "qps": 299.9,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 6006,
+        "avg_ms": 7.847,
+        "p50_ms": 7.256,
+        "p95_ms": 14.493,
+        "p99_ms": 18.941,
+        "max_ms": 37.916
+      }
+    }
+  },
+  "failures": [],
+  "failures_total": 0,
+  "failures_truncated": false,
+  "metrics_after": {
+    "max_memory_bytes": 268435456,
+    "total_used_bytes": 35434688,
+    "effective_used_bytes": 39358534,
+    "watermark_level": "Normal",
+    "global_allocator_active": true,
+    "heap_allocated_bytes": 39358534,
+    "heap_peak_bytes": 50358318,
+    "pools": {
+      "write_buffer": {
+        "used": 32364000,
+        "limit": 107374182
+      },
+      "meta_index": {
+        "used": 3070688,
+        "limit": 53687091
+      },
+      "query_exec": {
+        "used": 0,
+        "limit": 80530636
+      },
+      "compaction": {
+        "used": 0,
+        "limit": 26843545
+      }
+    },
+    "wal": {
+      "total_batches": 14312,
+      "total_fsyncs": 11109,
+      "sync_mode": "Sync"
+    },
+    "disk": {
+      "mode": "Normal",
+      "available_bytes": 74056863744,
+      "total_bytes": 322123591680
+    },
+    "active_files": 9,
+    "device_count": 100,
+    "table_count": 0,
+    "template_count": 100
+  }
+}

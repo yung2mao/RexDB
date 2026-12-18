@@ -1,0 +1,52 @@
+[auto-pin] selected server_cpus=1,2,5,7, client_cpus=0,3,4,6
+
+=== Round 1 [shm] port=33260 dir=/dev/shm/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench_b4 --bind 127.0.0.1:33260 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r01/shm: metrics={'write_pts_per_sec': 991148.2, 'write_p50_ms': 2.926, 'write_p95_ms': 6.659, 'write_p99_ms': 9.394, 'write_max_ms': 35.02, 'read_qps': 1387.3, 'read_p50_ms': 1.988, 'read_p99_ms': 18.25, 'errors': 3.0, 'rejected_items': 0.0} wa_max=10.0% load=1.74->6.2 VmHWM=142.31MiB
+[gate] loadavg_1m=6.20 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.97 <= 2.00; proceeding.
+
+=== Round 1 [disk] port=46537 dir=/tmp/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_b4 --bind 127.0.0.1:46537 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r01/disk: metrics={'write_pts_per_sec': 212996.0, 'write_p50_ms': 5.359, 'write_p95_ms': 48.462, 'write_p99_ms': 167.067, 'write_max_ms': 3511.943, 'read_qps': 4176.8, 'read_p50_ms': 0.591, 'read_p99_ms': 4.979, 'errors': 0.0, 'rejected_items': 0.0} wa_max=17.0% load=1.97->6.22 VmHWM=103.18MiB
+[gate] loadavg_1m=6.22 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.97 <= 2.00; proceeding.
+
+=== Round 2 [shm] port=40177 dir=/dev/shm/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench_b4 --bind 127.0.0.1:40177 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r02/shm: metrics={'write_pts_per_sec': 989317.4, 'write_p50_ms': 2.945, 'write_p95_ms': 6.664, 'write_p99_ms': 9.219, 'write_max_ms': 33.649, 'read_qps': 1429.7, 'read_p50_ms': 1.975, 'read_p99_ms': 18.07, 'errors': 0.0, 'rejected_items': 0.0} wa_max=8.0% load=1.97->6.33 VmHWM=165.12MiB
+[gate] loadavg_1m=6.33 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.96 <= 2.00; proceeding.
+
+=== Round 2 [disk] port=49085 dir=/tmp/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_b4 --bind 127.0.0.1:49085 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r02/disk: metrics={'write_pts_per_sec': 336224.2, 'write_p50_ms': 4.874, 'write_p95_ms': 28.981, 'write_p99_ms': 86.507, 'write_max_ms': 2642.884, 'read_qps': 3229.5, 'read_p50_ms': 0.621, 'read_p99_ms': 7.178, 'errors': 0.0, 'rejected_items': 0.0} wa_max=13.0% load=1.96->5.91 VmHWM=129.85MiB
+[gate] loadavg_1m=5.91 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.96 <= 2.00; proceeding.
+
+=== Round 3 [shm] port=42466 dir=/dev/shm/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench_b4 --bind 127.0.0.1:42466 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r03/shm: metrics={'write_pts_per_sec': 986782.8, 'write_p50_ms': 2.949, 'write_p95_ms': 6.681, 'write_p99_ms': 9.323, 'write_max_ms': 37.357, 'read_qps': 1453.2, 'read_p50_ms': 1.961, 'read_p99_ms': 17.399, 'errors': 0.0, 'rejected_items': 0.0} wa_max=17.0% load=1.96->5.67 VmHWM=162.71MiB
+[gate] loadavg_1m=5.67 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.96 <= 2.00; proceeding.
+
+=== Round 3 [disk] port=52942 dir=/tmp/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_b4 --bind 127.0.0.1:52942 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/disk: metrics={'write_pts_per_sec': 245407.9, 'write_p50_ms': 5.318, 'write_p95_ms': 44.594, 'write_p99_ms': 152.287, 'write_max_ms': 2993.141, 'read_qps': 4009.7, 'read_p50_ms': 0.571, 'read_p99_ms': 5.131, 'errors': 0.0, 'rejected_items': 0.0} wa_max=13.0% load=1.96->5.83 VmHWM=104.64MiB
+[gate] loadavg_1m=5.83 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.93 <= 2.00; proceeding.
+
+=== Round 4 [shm] port=39941 dir=/dev/shm/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench_b4 --bind 127.0.0.1:39941 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r04/shm: metrics={'write_pts_per_sec': 991780.2, 'write_p50_ms': 2.952, 'write_p95_ms': 6.591, 'write_p99_ms': 9.116, 'write_max_ms': 40.724, 'read_qps': 1456.7, 'read_p50_ms': 1.961, 'read_p99_ms': 17.302, 'errors': 0.0, 'rejected_items': 0.0} wa_max=9.0% load=1.93->6.01 VmHWM=148.46MiB
+[gate] loadavg_1m=6.01 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.99 <= 2.00; proceeding.
+
+=== Round 4 [disk] port=34479 dir=/tmp/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_b4 --bind 127.0.0.1:34479 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r04/disk: metrics={'write_pts_per_sec': 311664.4, 'write_p50_ms': 5.756, 'write_p95_ms': 31.462, 'write_p99_ms': 90.429, 'write_max_ms': 1303.836, 'read_qps': 3274.9, 'read_p50_ms': 0.716, 'read_p99_ms': 6.449, 'errors': 0.0, 'rejected_items': 0.0} wa_max=15.0% load=1.99->5.68 VmHWM=127.7MiB
+[gate] loadavg_1m=5.68 > threshold=2.00 (8 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 1.96 <= 2.00; proceeding.
+
+=== Round 5 [shm] port=49350 dir=/dev/shm/rexdb_bench_b4 ===
+Server cmd: taskset -c 1,2,5,7 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench_b4 --bind 127.0.0.1:49350 --max-memory-mb 256 --compact-interval-secs 15

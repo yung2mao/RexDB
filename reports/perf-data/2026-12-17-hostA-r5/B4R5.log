@@ -1,0 +1,6 @@
+[22:17:35] b4r5 ready (pid 4096)
+[22:17:35] --- B4 start (step-ms 100): loadavg(1/5/10)=3.21/1.65/1.30 ---
+[22:19:35] B4 exit=0: loadavg(1/5/10)=7.48/3.78/2.12
+[22:19:35] data files after B4: 11 .rxf, 70M
+[22:19:35] b4r5 server: VmHWM: 183360 kB;VmRSS: 101696 kB;
+[22:19:36] STAGE B4 DONE

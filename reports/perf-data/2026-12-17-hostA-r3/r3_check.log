@@ -1,0 +1,8 @@
+    Checking rexdb-common v0.1.0 (/root/RexDB/crates/rexdb-common)
+    Checking rexdb-encoding v0.1.0 (/root/RexDB/crates/rexdb-encoding)
+    Checking rexdb-schema v0.1.0 (/root/RexDB/crates/rexdb-schema)
+    Checking rexdb-file v0.1.0 (/root/RexDB/crates/rexdb-file)
+    Checking rexdb-storage v0.1.0 (/root/RexDB/crates/rexdb-storage)
+    Checking rexdb-query v0.1.0 (/root/RexDB/crates/rexdb-query)
+    Checking rexdb-server v0.1.0 (/root/RexDB/crates/rexdb-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 1.25s

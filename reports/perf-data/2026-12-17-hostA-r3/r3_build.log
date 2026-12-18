@@ -1,0 +1,6 @@
+   Compiling rexdb-common v0.1.0 (/root/RexDB/crates/rexdb-common)
+   Compiling rexdb-encoding v0.1.0 (/root/RexDB/crates/rexdb-encoding)
+   Compiling rexdb-schema v0.1.0 (/root/RexDB/crates/rexdb-schema)
+   Compiling rexdb-file v0.1.0 (/root/RexDB/crates/rexdb-file)
+   Compiling rexdb-storage v0.1.0 (/root/RexDB/crates/rexdb-storage)
+    Finished `release` profile [optimized] target(s) in 11.74s
