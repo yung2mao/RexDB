@@ -119,6 +119,10 @@ struct AuthSnapshot {
 pub struct AuthStore {
     wal_file: std::sync::Mutex<File>,
     snapshot: RwLock<Arc<AuthSnapshot>>,
+    /// Bounded fast-path cache mapping `(username, stored_password_hash) -> sha256(salt:password)`
+    /// so repeated HTTP Basic Auth requests avoid re-running PBKDF2 on every packet while
+    /// keeping 10,000-round PBKDF2-HMAC-SHA256 at rest and instant revocation on user disable/update.
+    verified_cache: RwLock<HashMap<(String, String), [u8; 32]>>,
 }
 
 impl AuthStore {
@@ -182,6 +186,7 @@ impl AuthStore {
         Ok(Self {
             wal_file: std::sync::Mutex::new(file),
             snapshot: RwLock::new(Arc::new(snap)),
+            verified_cache: RwLock::new(HashMap::new()),
         })
     }
 
@@ -222,8 +227,8 @@ impl AuthStore {
 
     pub fn create_user(&self, username: impl Into<String>, password: &str) -> Result<()> {
         let username = username.into();
-        let salt = format!("rex_salt_{username}");
-        let hash = salted_sha256_hex(&salt, password);
+        let salt = generate_random_pbkdf2_salt();
+        let hash = hash_password(&salt, password);
         let mut payload = Vec::new();
         write_str(&mut payload, &username);
         write_str(&mut payload, &salt);
@@ -255,9 +260,25 @@ impl AuthStore {
         if user.disabled {
             return Err(RexError::InvalidArgument("User account is disabled".into()));
         }
-        let expected = salted_sha256_hex(&user.salt, password);
-        if !constant_time_eq(expected.as_bytes(), user.password_hash.as_bytes()) {
-            return Err(RexError::InvalidArgument("Invalid username or password".into()));
+        let cache_key = (user.username.clone(), user.password_hash.clone());
+        let fast_token = fast_verify_token(&user.salt, password);
+        let cache_hit = {
+            let cache = self.verified_cache.read().unwrap();
+            cache
+                .get(&cache_key)
+                .map(|cached| constant_time_eq(cached, &fast_token))
+                .unwrap_or(false)
+        };
+        if !cache_hit {
+            let expected = hash_password(&user.salt, password);
+            if !constant_time_eq(expected.as_bytes(), user.password_hash.as_bytes()) {
+                return Err(RexError::InvalidArgument("Invalid username or password".into()));
+            }
+            let mut cache = self.verified_cache.write().unwrap();
+            if cache.len() >= 4096 {
+                cache.clear();
+            }
+            cache.insert(cache_key, fast_token);
         }
         Ok(AuthSession {
             username: user.username.clone(),
@@ -267,6 +288,7 @@ impl AuthStore {
 
     /// Authorizes `session` to perform `privilege` on `target_path` (Tree path or `tbl::...`).
     /// `Privilege::Admin` on a matching scope implies all lower privileges.
+    /// Also checks live `disabled` status in `AuthSnapshot` so disabled users lose access immediately.
     pub fn authorize(
         &self,
         session: &AuthSession,
@@ -274,6 +296,14 @@ impl AuthStore {
         target_path: &str,
     ) -> Result<()> {
         let snap = Arc::clone(&self.snapshot.read().unwrap());
+        if let Some(u) = snap.users.get(&session.username) {
+            if u.disabled {
+                return Err(RexError::InvalidArgument(format!(
+                    "Permission denied: user '{}' is disabled",
+                    session.username
+                )));
+            }
+        }
         for role_name in &session.roles {
             if let Some(role) = snap.roles.get(role_name) {
                 for rule in &role.rules {
@@ -427,7 +457,124 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
-/// Pure-Rust salted iterated SHA-256 (FIPS 180-4) password digest with zero external dependencies.
+const PBKDF2_PREFIX: &str = "pbkdf2_sha256$";
+const PBKDF2_DEFAULT_ITERS: u32 = 10_000;
+
+fn fast_verify_token(salt: &str, password: &str) -> [u8; 32] {
+    let mut buf = Vec::with_capacity(salt.len() + password.len() + 1);
+    buf.extend_from_slice(salt.as_bytes());
+    buf.push(b':');
+    buf.extend_from_slice(password.as_bytes());
+    sha256(&buf)
+}
+
+#[cfg(unix)]
+fn fill_random_salt_bytes(raw: &mut [u8; 16]) -> bool {
+    if let Ok(mut f) = File::open("/dev/urandom") {
+        return f.read_exact(raw).is_ok();
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn fill_random_salt_bytes(_raw: &mut [u8; 16]) -> bool {
+    false
+}
+
+/// Generates a per-user random 128-bit salt encoded as `pbkdf2_sha256$<iters>$<32-hex>`.
+fn generate_random_pbkdf2_salt() -> String {
+    let mut raw = [0u8; 16];
+    if !fill_random_salt_bytes(&mut raw) {
+        use std::collections::hash_map::RandomState;
+        use std::hash::{BuildHasher, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        static SALT_SEQ: AtomicU64 = AtomicU64::new(1);
+        let mut entropy = Vec::with_capacity(48);
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        entropy.extend_from_slice(&nanos.to_le_bytes());
+        entropy.extend_from_slice(&std::process::id().to_le_bytes());
+        entropy.extend_from_slice(&SALT_SEQ.fetch_add(1, Ordering::Relaxed).to_le_bytes());
+        let rs1 = RandomState::new().build_hasher().finish();
+        let rs2 = RandomState::new().build_hasher().finish();
+        entropy.extend_from_slice(&rs1.to_le_bytes());
+        entropy.extend_from_slice(&rs2.to_le_bytes());
+        let digest = sha256(&entropy);
+        raw.copy_from_slice(&digest[..16]);
+    }
+    let mut hex = String::with_capacity(32);
+    for byte in raw {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    format!("{PBKDF2_PREFIX}{PBKDF2_DEFAULT_ITERS}${hex}")
+}
+
+/// Computes password hash using PBKDF2-HMAC-SHA256 for modern random salts,
+/// while preserving backward compatibility with legacy `rex_salt_*` entries.
+fn hash_password(salt: &str, password: &str) -> String {
+    if let Some(rest) = salt.strip_prefix(PBKDF2_PREFIX) {
+        if let Some((iters_str, salt_hex)) = rest.split_once('$') {
+            if let Ok(iters) = iters_str.parse::<u32>() {
+                return pbkdf2_hmac_sha256_hex(password.as_bytes(), salt_hex.as_bytes(), iters.max(1));
+            }
+        }
+    }
+    salted_sha256_hex(salt, password)
+}
+
+fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
+    let mut k_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = sha256(key);
+        k_block[..32].copy_from_slice(&hashed);
+    } else {
+        k_block[..key.len()].copy_from_slice(key);
+    }
+
+    let mut ipad = Vec::with_capacity(64 + data.len());
+    for b in k_block {
+        ipad.push(b ^ 0x36);
+    }
+    ipad.extend_from_slice(data);
+    let inner = sha256(&ipad);
+
+    let mut opad = Vec::with_capacity(64 + 32);
+    for b in k_block {
+        opad.push(b ^ 0x5c);
+    }
+    opad.extend_from_slice(&inner);
+    sha256(&opad)
+}
+
+/// Pure-Rust RFC 2898 PBKDF2-HMAC-SHA256 (32-byte derived key, hex-encoded).
+fn pbkdf2_hmac_sha256_hex(password: &[u8], salt: &[u8], iterations: u32) -> String {
+    let mut salt_block = Vec::with_capacity(salt.len() + 4);
+    salt_block.extend_from_slice(salt);
+    salt_block.extend_from_slice(&1u32.to_be_bytes());
+
+    let mut u = hmac_sha256(password, &salt_block);
+    let mut out = u;
+    for _ in 1..iterations {
+        u = hmac_sha256(password, &u);
+        for (o, &x) in out.iter_mut().zip(u.iter()) {
+            *o ^= x;
+        }
+    }
+
+    let mut hex = String::with_capacity(64);
+    for byte in out {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    hex
+}
+
+/// Legacy pure-Rust salted iterated SHA-256 (retained for backward-compatible auth.wal replay).
 fn salted_sha256_hex(salt: &str, password: &str) -> String {
     let mut input = Vec::with_capacity(salt.len() + password.len() + 1);
     input.extend_from_slice(salt.as_bytes());

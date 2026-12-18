@@ -3,6 +3,7 @@ pub mod engine;
 pub mod guard;
 pub mod manifest;
 pub mod memtable;
+pub mod reader_cache;
 pub mod tombstone;
 pub mod ttl;
 pub mod wal;

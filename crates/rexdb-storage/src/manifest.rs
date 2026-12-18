@@ -3,12 +3,22 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use rexdb_common::{Result, RexError, TableId, Timestamp};
+use rexdb_common::{DeviceId, Result, RexError, TableId, Timestamp};
+
+use crate::ttl::TtlPolicy;
 
 const EDIT_ADD_FILE: u8 = 1;
 const EDIT_REMOVE_FILE: u8 = 2;
 const EDIT_ADVANCE_WAL_SEQ: u8 = 3;
 const EDIT_UPDATE_WATERMARK: u8 = 4;
+const EDIT_SET_GLOBAL_TTL: u8 = 5;
+const EDIT_SET_TABLE_TTL: u8 = 6;
+const EDIT_SET_DEVICE_TTL: u8 = 7;
+/// Atomic multi-edit batch frame: single length + single CRC32 covering all sub-edits.
+const EDIT_BATCH: u8 = 10;
+
+/// Compact `MANIFEST` into a fresh atomic snapshot once it exceeds this size (2 MB).
+const MANIFEST_SNAPSHOT_THRESHOLD_BYTES: u64 = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMeta {
@@ -27,7 +37,19 @@ pub enum VersionEdit {
     AddFile(FileMeta),
     RemoveFile(u64),
     AdvanceWalSeq(u64),
-    UpdateExpiredWatermark { table_id: TableId, watermark: Timestamp },
+    UpdateExpiredWatermark {
+        table_id: TableId,
+        watermark: Timestamp,
+    },
+    SetGlobalTtl(Option<i64>),
+    SetTableTtl {
+        table_id: TableId,
+        ttl_ms: i64,
+    },
+    SetDeviceTtl {
+        device_id: DeviceId,
+        ttl_ms: i64,
+    },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -36,12 +58,15 @@ pub struct VersionState {
     pub flushed_wal_seq: u64,
     pub next_file_id: u64,
     pub expired_watermarks: HashMap<TableId, Timestamp>,
+    pub ttl_policy: TtlPolicy,
 }
 
-/// Append-only CRC32-protected MANIFEST tracking atomic file visibility & WAL watermarks.
+/// Append-only CRC32-protected MANIFEST tracking atomic file visibility, WAL watermarks,
+/// and persisted TTL policies, with single-frame atomic batch commits and periodic snapshotting.
 pub struct Manifest {
     path: PathBuf,
-    file: File,
+    file: Option<File>,
+    file_len: u64,
     pub state: VersionState,
 }
 
@@ -51,16 +76,22 @@ impl Manifest {
         fs::create_dir_all(dir)?;
         let path = dir.join("MANIFEST");
 
+        // Clean up any leftover MANIFEST.tmp from an interrupted snapshot compaction
+        let tmp_path = dir.join("MANIFEST.tmp");
+        if tmp_path.exists() {
+            let _ = fs::remove_file(&tmp_path);
+        }
+
         let mut state = VersionState {
             next_file_id: 1,
             ..Default::default()
         };
+        let mut valid_end = 0usize;
 
         if path.exists() {
             let mut raw = Vec::new();
             File::open(&path)?.read_to_end(&mut raw)?;
             let mut pos = 0usize;
-            let mut valid_end = 0usize;
 
             while pos < raw.len() {
                 if pos + 9 > raw.len() {
@@ -85,8 +116,15 @@ impl Manifest {
                     });
                 }
 
-                let edit = decode_edit(kind, payload)?;
-                apply_edit(&mut state, edit);
+                if kind == EDIT_BATCH {
+                    let edits = decode_batch(payload)?;
+                    for edit in edits {
+                        apply_edit(&mut state, edit);
+                    }
+                } else {
+                    let edit = decode_edit(kind, payload)?;
+                    apply_edit(&mut state, edit);
+                }
                 pos = rec_end;
                 valid_end = pos;
             }
@@ -112,7 +150,12 @@ impl Manifest {
             }
         }
 
-        Ok(Self { path, file, state })
+        Ok(Self {
+            path,
+            file: Some(file),
+            file_len: valid_end as u64,
+            state,
+        })
     }
 
     pub fn allocate_file_id(&mut self) -> u64 {
@@ -121,20 +164,88 @@ impl Manifest {
         id
     }
 
-    /// Atomically commits a batch of `VersionEdit`s to `MANIFEST` and `fsync`s.
+    /// Atomically commits a batch of `VersionEdit`s as a SINGLE CRC32-protected frame and `fsync`s.
+    /// Automatically compacts `MANIFEST` into a fresh snapshot when it exceeds the size threshold.
     pub fn commit_edits(&mut self, edits: Vec<VersionEdit>) -> Result<()> {
+        if edits.is_empty() {
+            return Ok(());
+        }
+
+        let frame = encode_batch_frame(&edits);
+        if let Some(f) = self.file.as_mut() {
+            f.write_all(&frame)?;
+            f.sync_all()?;
+        }
+        self.file_len += frame.len() as u64;
+
         for edit in edits {
-            let (kind, payload) = encode_edit(&edit);
-            let crc = crc32fast::hash(&payload);
-            let mut hdr = [0u8; 9];
-            hdr[0..4].copy_from_slice(&(payload.len() as u32).to_le_bytes());
-            hdr[4..8].copy_from_slice(&crc.to_le_bytes());
-            hdr[8] = kind;
-            self.file.write_all(&hdr)?;
-            self.file.write_all(&payload)?;
             apply_edit(&mut self.state, edit);
         }
-        self.file.sync_all()?;
+
+        if self.file_len >= MANIFEST_SNAPSHOT_THRESHOLD_BYTES {
+            self.write_snapshot()?;
+        }
+        Ok(())
+    }
+
+    /// Atomically rewrites `MANIFEST` to a compact snapshot representing the current `VersionState`.
+    pub fn write_snapshot(&mut self) -> Result<()> {
+        let mut edits = Vec::new();
+        for f in self.state.files.values() {
+            edits.push(VersionEdit::AddFile(f.clone()));
+        }
+        if self.state.flushed_wal_seq > 0 {
+            edits.push(VersionEdit::AdvanceWalSeq(self.state.flushed_wal_seq));
+        }
+        for (&table_id, &watermark) in &self.state.expired_watermarks {
+            edits.push(VersionEdit::UpdateExpiredWatermark {
+                table_id,
+                watermark,
+            });
+        }
+        if let Some(ttl) = self.state.ttl_policy.global_ttl_ms {
+            edits.push(VersionEdit::SetGlobalTtl(Some(ttl)));
+        }
+        for (&table_id, &ttl_ms) in &self.state.ttl_policy.table_ttls {
+            edits.push(VersionEdit::SetTableTtl { table_id, ttl_ms });
+        }
+        for (&device_id, &ttl_ms) in &self.state.ttl_policy.device_ttls {
+            edits.push(VersionEdit::SetDeviceTtl { device_id, ttl_ms });
+        }
+
+        let frame = if edits.is_empty() {
+            Vec::new()
+        } else {
+            encode_batch_frame(&edits)
+        };
+
+        let tmp_path = self.path.with_file_name("MANIFEST.tmp");
+        {
+            let mut tmp = File::create(&tmp_path)?;
+            if !frame.is_empty() {
+                tmp.write_all(&frame)?;
+            }
+            tmp.sync_all()?;
+        }
+
+        // Release active handle before atomic rename (required on Windows)
+        self.file = None;
+        fs::rename(&tmp_path, &self.path)?;
+        #[cfg(unix)]
+        if let Some(parent) = self.path.parent() {
+            if let Ok(dir_file) = File::open(parent) {
+                let _ = dir_file.sync_all();
+            }
+        }
+
+        self.file = Some(
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .read(true)
+                .open(&self.path)?,
+        );
+        self.file_len = frame.len() as u64;
         Ok(())
     }
 
@@ -198,7 +309,59 @@ fn apply_edit(state: &mut VersionState, edit: VersionEdit) {
                 .and_modify(|cur| *cur = (*cur).max(watermark))
                 .or_insert(watermark);
         }
+        VersionEdit::SetGlobalTtl(ttl) => {
+            state.ttl_policy.set_global_ttl(ttl);
+        }
+        VersionEdit::SetTableTtl { table_id, ttl_ms } => {
+            state.ttl_policy.set_table_ttl(table_id, ttl_ms);
+        }
+        VersionEdit::SetDeviceTtl { device_id, ttl_ms } => {
+            state.ttl_policy.set_device_ttl(device_id, ttl_ms);
+        }
     }
+}
+
+fn encode_batch_frame(edits: &[VersionEdit]) -> Vec<u8> {
+    let mut batch_payload = Vec::new();
+    batch_payload.extend_from_slice(&(edits.len() as u32).to_le_bytes());
+    for edit in edits {
+        let (kind, sub) = encode_edit(edit);
+        batch_payload.push(kind);
+        batch_payload.extend_from_slice(&(sub.len() as u32).to_le_bytes());
+        batch_payload.extend_from_slice(&sub);
+    }
+
+    let crc = crc32fast::hash(&batch_payload);
+    let mut frame = Vec::with_capacity(9 + batch_payload.len());
+    frame.extend_from_slice(&(batch_payload.len() as u32).to_le_bytes());
+    frame.extend_from_slice(&crc.to_le_bytes());
+    frame.push(EDIT_BATCH);
+    frame.extend_from_slice(&batch_payload);
+    frame
+}
+
+fn decode_batch(src: &[u8]) -> Result<Vec<VersionEdit>> {
+    if src.len() < 4 {
+        return Err(RexError::InvalidFormat("MANIFEST batch count truncated".into()));
+    }
+    let count = u32::from_le_bytes(src[0..4].try_into().unwrap()) as usize;
+    let mut pos = 4usize;
+    let mut out = Vec::with_capacity(count);
+    for _ in 0..count {
+        if pos + 5 > src.len() {
+            return Err(RexError::InvalidFormat("MANIFEST batch item header truncated".into()));
+        }
+        let kind = src[pos];
+        let sub_len = u32::from_le_bytes(src[pos + 1..pos + 5].try_into().unwrap()) as usize;
+        pos += 5;
+        if pos + sub_len > src.len() {
+            return Err(RexError::InvalidFormat("MANIFEST batch item payload truncated".into()));
+        }
+        let edit = decode_edit(kind, &src[pos..pos + sub_len])?;
+        out.push(edit);
+        pos += sub_len;
+    }
+    Ok(out)
 }
 
 fn encode_edit(edit: &VersionEdit) -> (u8, Vec<u8>) {
@@ -231,6 +394,29 @@ fn encode_edit(edit: &VersionEdit) -> (u8, Vec<u8>) {
             out.extend_from_slice(&table_id.to_le_bytes());
             out.extend_from_slice(&watermark.to_le_bytes());
             (EDIT_UPDATE_WATERMARK, out)
+        }
+        VersionEdit::SetGlobalTtl(opt) => {
+            match opt {
+                Some(ms) => {
+                    out.push(1);
+                    out.extend_from_slice(&ms.to_le_bytes());
+                }
+                None => {
+                    out.push(0);
+                    out.extend_from_slice(&0i64.to_le_bytes());
+                }
+            }
+            (EDIT_SET_GLOBAL_TTL, out)
+        }
+        VersionEdit::SetTableTtl { table_id, ttl_ms } => {
+            out.extend_from_slice(&table_id.to_le_bytes());
+            out.extend_from_slice(&ttl_ms.to_le_bytes());
+            (EDIT_SET_TABLE_TTL, out)
+        }
+        VersionEdit::SetDeviceTtl { device_id, ttl_ms } => {
+            out.extend_from_slice(&device_id.to_le_bytes());
+            out.extend_from_slice(&ttl_ms.to_le_bytes());
+            (EDIT_SET_DEVICE_TTL, out)
         }
     }
 }
@@ -291,6 +477,32 @@ fn decode_edit(kind: u8, src: &[u8]) -> Result<VersionEdit> {
             Ok(VersionEdit::UpdateExpiredWatermark {
                 table_id: u32::from_le_bytes(src[0..4].try_into().unwrap()),
                 watermark: i64::from_le_bytes(src[4..12].try_into().unwrap()),
+            })
+        }
+        EDIT_SET_GLOBAL_TTL => {
+            if src.len() < 9 {
+                return Err(RexError::InvalidFormat("MANIFEST GlobalTtl truncated".into()));
+            }
+            let present = src[0] != 0;
+            let ms = i64::from_le_bytes(src[1..9].try_into().unwrap());
+            Ok(VersionEdit::SetGlobalTtl(if present { Some(ms) } else { None }))
+        }
+        EDIT_SET_TABLE_TTL => {
+            if src.len() < 12 {
+                return Err(RexError::InvalidFormat("MANIFEST TableTtl truncated".into()));
+            }
+            Ok(VersionEdit::SetTableTtl {
+                table_id: u32::from_le_bytes(src[0..4].try_into().unwrap()),
+                ttl_ms: i64::from_le_bytes(src[4..12].try_into().unwrap()),
+            })
+        }
+        EDIT_SET_DEVICE_TTL => {
+            if src.len() < 16 {
+                return Err(RexError::InvalidFormat("MANIFEST DeviceTtl truncated".into()));
+            }
+            Ok(VersionEdit::SetDeviceTtl {
+                device_id: u64::from_le_bytes(src[0..8].try_into().unwrap()),
+                ttl_ms: i64::from_le_bytes(src[8..16].try_into().unwrap()),
             })
         }
         _ => Err(RexError::InvalidFormat(format!(

@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 use rexdb_common::{
     ColumnId, DeviceId, GlobalMemoryPool, MemoryPoolKind, MemoryReservation, Result, Timestamp,
@@ -236,16 +237,58 @@ impl MemShard {
     }
 }
 
+/// Immutable snapshot of a flushed MemTable kept readable until `.rxf` & `MANIFEST` commit.
+/// Holds its `MemoryReservation`s until dropped so `WriteBufferPool` never under-accounts in-flight flushes.
+pub struct FrozenMemTable {
+    pub id: u64,
+    pub seq_batches: Vec<DeviceBatch>,
+    pub unseq_batches: Vec<DeviceBatch>,
+    _reservations: Vec<MemoryReservation>,
+}
+
+impl FrozenMemTable {
+    fn query_column_range(
+        &self,
+        device_id: DeviceId,
+        col_id: ColumnId,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+        out: &mut BTreeMap<Timestamp, ColumnDataPoint>,
+    ) {
+        // Apply Unseq first, then Seq (matching active MemTable precedence)
+        for batch in self.unseq_batches.iter().chain(self.seq_batches.iter()) {
+            if batch.device_id != device_id || batch.timestamps.is_empty() {
+                continue;
+            }
+            if end_ts < batch.timestamps[0] || start_ts > *batch.timestamps.last().unwrap() {
+                continue;
+            }
+            for (cid, col_data) in &batch.columns {
+                if *cid != col_id {
+                    continue;
+                }
+                let lo = batch.timestamps.partition_point(|&t| t < start_ts);
+                let hi = batch.timestamps.partition_point(|&t| t <= end_ts);
+                for i in lo..hi {
+                    out.insert(batch.timestamps[i], extract_point(col_data, i));
+                }
+            }
+        }
+    }
+}
+
 /// Flushed snapshot separated into Sequential and Out-of-Order DeviceBatches.
 pub struct DrainedMemTable {
     pub seq_batches: Vec<DeviceBatch>,
     pub unseq_batches: Vec<DeviceBatch>,
 }
 
-/// Sharded columnar dual-track (Seq / Unseq) MemTable with accurate `GlobalMemoryPool` accounting
-/// and an in-memory `LastValueCache`.
+/// Sharded columnar dual-track (Seq / Unseq) MemTable with accurate `GlobalMemoryPool` accounting,
+/// `ImmutableMemTable` snapshots for zero read-visibility gaps during flush, and `LastValueCache`.
 pub struct ShardedMemTable {
     shards: Vec<Mutex<MemShard>>,
+    immutables: RwLock<Vec<Arc<FrozenMemTable>>>,
+    next_frozen_id: AtomicU64,
     memory_pool: Arc<GlobalMemoryPool>,
 }
 
@@ -258,6 +301,8 @@ impl ShardedMemTable {
         }
         Self {
             shards,
+            immutables: RwLock::new(Vec::new()),
+            next_frozen_id: AtomicU64::new(1),
             memory_pool,
         }
     }
@@ -272,8 +317,14 @@ impl ShardedMemTable {
         if batch.timestamps.is_empty() || batch.columns.is_empty() {
             return Ok(());
         }
-        // Account for raw columnar bytes + ~25% Vec growth capacity overhead
-        let raw = batch.raw_byte_size();
+        // Account for raw columnar bytes + per-column timestamp copies + ~25% Vec growth overhead
+        let extra_ts_bytes = batch
+            .columns
+            .len()
+            .saturating_sub(1)
+            .saturating_mul(batch.timestamps.len())
+            .saturating_mul(8);
+        let raw = batch.raw_byte_size().saturating_add(extra_ts_bytes);
         let est_bytes = raw.saturating_add(raw / 4).max(64);
         let reservation = self
             .memory_pool
@@ -388,7 +439,9 @@ impl ShardedMemTable {
             .or_insert((ts, val));
     }
 
-    /// Reads matching in-memory typed points for a device/column in `[start_ts, end_ts]`.
+    /// Reads matching in-memory typed points for a device/column in `[start_ts, end_ts]`,
+    /// holding `immutables.read()` across both immutable and active shard lookups so
+    /// concurrent `freeze_active()` (`immutables.write() -> shards`) is 100% atomic to readers.
     pub fn query_column_range(
         &self,
         device_id: DeviceId,
@@ -396,15 +449,18 @@ impl ShardedMemTable {
         start_ts: Timestamp,
         end_ts: Timestamp,
     ) -> BTreeMap<Timestamp, ColumnDataPoint> {
+        let mut out = BTreeMap::new();
+        let imms = self.immutables.read().unwrap();
+        for frozen in imms.iter() {
+            frozen.query_column_range(device_id, col_id, start_ts, end_ts, &mut out);
+        }
+
         let idx = self.shard_idx(device_id);
         let shard = self.shards[idx].lock().unwrap();
-        let mut out = BTreeMap::new();
-        let Some(dev) = shard.devices.get(&device_id) else {
-            return out;
-        };
-
-        dev.unseq.query_range(col_id, start_ts, end_ts, &mut out);
-        dev.seq.query_range(col_id, start_ts, end_ts, &mut out);
+        if let Some(dev) = shard.devices.get(&device_id) {
+            dev.unseq.query_range(col_id, start_ts, end_ts, &mut out);
+            dev.seq.query_range(col_id, start_ts, end_ts, &mut out);
+        }
         out
     }
 
@@ -418,7 +474,55 @@ impl ShardedMemTable {
             .memory_pool
             .pool_limit_bytes(MemoryPoolKind::WriteBuffer)
             .max(1);
-        (used as f64) / (limit as f64) >= 0.75
+        // Trigger background async flush at 30% WriteBuffer so each flush is small/fast
+        // and concurrent writers have 70% headroom without hitting synchronous flush stalls.
+        (used as f64) / (limit as f64) >= 0.30
+    }
+
+    /// Freezes all active Seq/Unseq tracks into an immutable snapshot visible to concurrent readers
+    /// while `.rxf` flush is in progress. Holds `immutables.write()` across shard draining and
+    /// snapshot insertion so readers (`immutables.read() -> shard.lock()`) NEVER see a visibility gap.
+    pub fn freeze_active(&self) -> Option<Arc<FrozenMemTable>> {
+        let mut imms = self.immutables.write().unwrap();
+
+        let mut seq_batches = Vec::new();
+        let mut unseq_batches = Vec::new();
+        let mut reservations = Vec::new();
+
+        for shard_lock in &self.shards {
+            let mut shard = shard_lock.lock().unwrap();
+            for (&device_id, dev) in shard.devices.iter_mut() {
+                if !dev.seq.is_empty() {
+                    let track = std::mem::replace(&mut dev.seq, ColumnTrack::new());
+                    seq_batches.extend(track.into_sorted_batches(device_id));
+                }
+                if !dev.unseq.is_empty() {
+                    let track = std::mem::replace(&mut dev.unseq, ColumnTrack::new());
+                    unseq_batches.extend(track.into_sorted_batches(device_id));
+                }
+            }
+            reservations.append(&mut shard.reservations);
+        }
+
+        if seq_batches.is_empty() && unseq_batches.is_empty() {
+            return None;
+        }
+
+        let id = self.next_frozen_id.fetch_add(1, Ordering::Relaxed);
+        let frozen = Arc::new(FrozenMemTable {
+            id,
+            seq_batches,
+            unseq_batches,
+            _reservations: reservations,
+        });
+        imms.push(Arc::clone(&frozen));
+        Some(frozen)
+    }
+
+    /// Removes a flushed immutable snapshot from the read path and drops its `MemoryReservation`s.
+    pub fn release_frozen(&self, id: u64) {
+        let mut imms = self.immutables.write().unwrap();
+        imms.retain(|f| f.id != id);
     }
 
     /// Drains all buffered Seq and Unseq columnar tracks across shards and releases their

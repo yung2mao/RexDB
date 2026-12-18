@@ -1,7 +1,8 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
+#[cfg(windows)]
+use std::sync::Mutex;
 
 use rexdb_common::{ColumnId, DataType, DeviceId, Result, RexError, Timestamp};
 use rexdb_encoding::{
@@ -21,16 +22,22 @@ use crate::format::{
     FILE_HEADER_SIZE, PAGE_STATS_SIZE,
 };
 
+/// Thread-safe, `pread`-backed `.rxf` reader that can be shared across concurrent queries via `Arc<RxfReader>`.
 pub struct RxfReader {
     file: File,
+    /// On Windows, `seek_read` mutates the file pointer; serialize seeks per-file.
+    /// On Unix, `read_exact_at` is true lock-free `pread`.
+    #[cfg(windows)]
+    io_lock: Mutex<()>,
     pub footer: FileFooter,
     chunk_map: HashMap<(DeviceId, ColumnId), Vec<ChunkMeta>>,
     rollup_map: HashMap<(DeviceId, ColumnId, i64), Vec<RollupMeta>>,
+    index_mem_bytes: usize,
 }
 
 impl RxfReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
-        let mut file = File::open(path)?;
+        let file = File::open(path)?;
         let file_len = file.metadata()?.len();
         if file_len < (FILE_HEADER_SIZE + FILE_FOOTER_SIZE) as u64 {
             return Err(RexError::InvalidFormat("RXF file too small".into()));
@@ -38,19 +45,21 @@ impl RxfReader {
 
         // 1. Validate 16B FileHeader
         let mut hdr_buf = [0u8; FILE_HEADER_SIZE];
-        file.read_exact(&mut hdr_buf)?;
+        read_exact_at_file(&file, &mut hdr_buf, 0)?;
         let _header = FileHeader::from_bytes(&hdr_buf)?;
 
         // 2. Read & verify 64B FileFooter
-        file.seek(SeekFrom::End(-(FILE_FOOTER_SIZE as i64)))?;
+        let footer_off = file_len - FILE_FOOTER_SIZE as u64;
         let mut ftr_buf = [0u8; FILE_FOOTER_SIZE];
-        file.read_exact(&mut ftr_buf)?;
+        read_exact_at_file(&file, &mut ftr_buf, footer_off)?;
         let footer = FileFooter::from_bytes(&ftr_buf)?;
 
         // 3. Load & verify IndexRegion
-        file.seek(SeekFrom::Start(footer.index_offset))?;
+        if footer.index_offset.saturating_add(footer.index_len) > footer_off {
+            return Err(RexError::InvalidFormat("IndexRegion out of file bounds".into()));
+        }
         let mut idx_buf = vec![0u8; footer.index_len as usize];
-        file.read_exact(&mut idx_buf)?;
+        read_exact_at_file(&file, &mut idx_buf, footer.index_offset)?;
         if idx_buf.len() < 4 {
             return Err(RexError::InvalidFormat("IndexRegion truncated".into()));
         }
@@ -65,12 +74,34 @@ impl RxfReader {
         let idx_raw = decompress_block(&idx_buf[4..], CompressionType::Lz4)?;
         let (chunk_map, rollup_map) = parse_index(&idx_raw)?;
 
+        let chunk_entries: usize = chunk_map.values().map(|v| v.len()).sum();
+        let rollup_entries: usize = rollup_map.values().map(|v| v.len()).sum();
+        let index_mem_bytes = chunk_entries * std::mem::size_of::<ChunkMeta>()
+            + rollup_entries * std::mem::size_of::<RollupMeta>()
+            + chunk_map.len() * 48
+            + rollup_map.len() * 48
+            + 256;
+
         Ok(Self {
             file,
+            #[cfg(windows)]
+            io_lock: Mutex::new(()),
             footer,
             chunk_map,
             rollup_map,
+            index_mem_bytes,
         })
+    }
+
+    /// Estimated heap bytes held by this reader's cached index structures.
+    pub fn index_memory_bytes(&self) -> usize {
+        self.index_mem_bytes
+    }
+
+    fn read_at_exact(&self, offset: u64, buf: &mut [u8]) -> Result<()> {
+        #[cfg(windows)]
+        let _guard = self.io_lock.lock().unwrap();
+        read_exact_at_file(&self.file, buf, offset)
     }
 
     /// Zero-decode `LAST(col)` directly from ChunkStatistics across all batches for this device!
@@ -117,7 +148,7 @@ impl RxfReader {
     /// Reads pre-aggregated energy rollup buckets (`1m`, `5m`, `15m`, `1h`) directly from `RollupRegion`,
     /// merging across multiple batches for the same device without touching raw `DataRegion`.
     pub fn read_rollup(
-        &mut self,
+        &self,
         device_id: DeviceId,
         col_id: ColumnId,
         granularity: RollupGranularity,
@@ -129,20 +160,15 @@ impl RxfReader {
             return Ok(Vec::new());
         }
         let base_gran = granularity.base_granularity();
-        let Some(metas) = self
-            .rollup_map
-            .get(&(device_id, col_id, base_gran.as_ms()))
-            .cloned()
-        else {
+        let Some(metas) = self.rollup_map.get(&(device_id, col_id, base_gran.as_ms())) else {
             return Ok(Vec::new());
         };
 
         let mut merged_map: BTreeMap<Timestamp, RollupBucket> = BTreeMap::new();
 
-        for meta in &metas {
-            self.file.seek(SeekFrom::Start(meta.offset))?;
+        for meta in metas {
             let mut buf = vec![0u8; meta.length as usize];
-            self.file.read_exact(&mut buf)?;
+            self.read_at_exact(meta.offset, &mut buf)?;
             if buf.len() < 12 {
                 return Err(RexError::InvalidFormat("Rollup entry truncated".into()));
             }
@@ -184,13 +210,13 @@ impl RxfReader {
     /// Reads raw `(timestamps, ColumnData)` for a device/column within `[start_ts, end_ts]`,
     /// applying file-level, chunk-level, and page-level time pruning + CRC32 verification.
     pub fn read_device_range(
-        &mut self,
+        &self,
         device_id: DeviceId,
         col_id: ColumnId,
         start_ts: Timestamp,
         end_ts: Timestamp,
     ) -> Result<(Vec<Timestamp>, ColumnData)> {
-        let Some(metas) = self.chunk_map.get(&(device_id, col_id)).cloned() else {
+        let Some(metas) = self.chunk_map.get(&(device_id, col_id)) else {
             return Err(RexError::SchemaMismatch(format!(
                 "Chunk not found for device={device_id}, col={col_id}"
             )));
@@ -200,7 +226,7 @@ impl RxfReader {
         let mut out_ts = Vec::new();
         let mut out_col = ColumnData::empty_of(dt);
 
-        for meta in &metas {
+        for meta in metas {
             // Chunk-level time pruning
             if end_ts < meta.stats.min_t || start_ts > meta.stats.max_t {
                 continue;
@@ -240,10 +266,9 @@ impl RxfReader {
         Ok((out_ts, out_col))
     }
 
-    fn read_raw_pages(&mut self, offset: u64, len: u64) -> Result<Vec<RawPage>> {
-        self.file.seek(SeekFrom::Start(offset))?;
+    fn read_raw_pages(&self, offset: u64, len: u64) -> Result<Vec<RawPage>> {
         let mut buf = vec![0u8; len as usize];
-        self.file.read_exact(&mut buf)?;
+        self.read_at_exact(offset, &mut buf)?;
 
         let mut pages = Vec::new();
         let mut pos = 0usize;
@@ -283,6 +308,30 @@ impl RxfReader {
     }
 }
 
+#[cfg(unix)]
+fn read_exact_at_file(file: &File, buf: &mut [u8], offset: u64) -> Result<()> {
+    use std::os::unix::fs::FileExt;
+    file.read_exact_at(buf, offset)?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn read_exact_at_file(file: &File, buf: &mut [u8], mut offset: u64) -> Result<()> {
+    use std::os::windows::fs::FileExt;
+    let mut filled = 0usize;
+    while filled < buf.len() {
+        let n = file.seek_read(&mut buf[filled..], offset)?;
+        if n == 0 {
+            return Err(RexError::InvalidFormat(
+                "Unexpected EOF during pread".into(),
+            ));
+        }
+        filled += n;
+        offset += n as u64;
+    }
+    Ok(())
+}
+
 struct RawPage {
     encoding: EncodingType,
     compression: CompressionType,
@@ -319,8 +368,12 @@ fn parse_index(
     let chunk_count = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
     pos += 4;
 
+    let chunk_entry_size = 48 + PAGE_STATS_SIZE;
     let mut chunk_map: HashMap<(DeviceId, ColumnId), Vec<ChunkMeta>> = HashMap::new();
     for _ in 0..chunk_count {
+        if pos + chunk_entry_size > raw.len() {
+            return Err(RexError::InvalidFormat("Index ChunkMeta truncated".into()));
+        }
         let device_id = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
         let col_id = u16::from_le_bytes(raw[pos + 8..pos + 10].try_into().unwrap());
         let data_type = DataType::from_u8(raw[pos + 10])
@@ -331,7 +384,7 @@ fn parse_index(
         let val_chunk_len = u64::from_le_bytes(raw[pos + 36..pos + 44].try_into().unwrap());
         let page_count = u32::from_le_bytes(raw[pos + 44..pos + 48].try_into().unwrap());
         let stats = PageStatistics::from_bytes(&raw[pos + 48..pos + 48 + PAGE_STATS_SIZE])?;
-        pos += 48 + PAGE_STATS_SIZE;
+        pos += chunk_entry_size;
 
         chunk_map.entry((device_id, col_id)).or_default().push(ChunkMeta {
             device_id,
@@ -346,10 +399,16 @@ fn parse_index(
         });
     }
 
+    if pos + 4 > raw.len() {
+        return Err(RexError::InvalidFormat("Index rollup count missing".into()));
+    }
     let rollup_count = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
     pos += 4;
     let mut rollup_map: HashMap<(DeviceId, ColumnId, i64), Vec<RollupMeta>> = HashMap::new();
     for _ in 0..rollup_count {
+        if pos + 38 > raw.len() {
+            return Err(RexError::InvalidFormat("Index RollupMeta truncated".into()));
+        }
         let device_id = u64::from_le_bytes(raw[pos..pos + 8].try_into().unwrap());
         let col_id = u16::from_le_bytes(raw[pos + 8..pos + 10].try_into().unwrap());
         let granularity_ms = i64::from_le_bytes(raw[pos + 10..pos + 18].try_into().unwrap());
@@ -421,7 +480,7 @@ mod tests {
             stats.rollup_region_bytes
         );
 
-        let mut reader = RxfReader::open(&path).unwrap();
+        let reader = RxfReader::open(&path).unwrap();
         assert_eq!(reader.footer.device_count, 1);
 
         // 1. Zero-decode LAST query
@@ -488,7 +547,7 @@ mod tests {
         writer.write_device_batch(&batch2).unwrap();
         writer.finish().unwrap();
 
-        let mut reader = RxfReader::open(&path).unwrap();
+        let reader = RxfReader::open(&path).unwrap();
         // Device count must be deduplicated to 1
         assert_eq!(reader.footer.device_count, 1);
 

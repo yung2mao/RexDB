@@ -1,5 +1,5 @@
 use std::fs::{self, File, OpenOptions};
-use std::io::{Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
@@ -38,7 +38,9 @@ enum WalCommand {
         payload: Vec<u8>,
         ack: SyncSender<Result<u64>>,
     },
-    RotateAndPurge {
+    /// Safely purges only WAL segments whose maximum sequence number is `<= flushed_seq`.
+    PurgeUpTo {
+        flushed_seq: u64,
         ack: SyncSender<Result<()>>,
     },
     Shutdown,
@@ -67,6 +69,12 @@ impl GroupCommitWal {
         fs::create_dir_all(&wal_dir)?;
 
         let segments = list_wal_segments(&wal_dir)?;
+        let prev_max_seq = initial_next_seq.saturating_sub(1);
+        let sealed_segments: Vec<(u64, u64)> = segments
+            .iter()
+            .map(|(id, _)| (*id, prev_max_seq))
+            .collect();
+
         let segment_id = segments.last().map(|(id, _)| *id + 1).unwrap_or(1);
         let seg_path = wal_segment_path(&wal_dir, segment_id);
         let current_file = OpenOptions::new()
@@ -76,7 +84,7 @@ impl GroupCommitWal {
             .open(&seg_path)?;
 
         let (tx, rx) = mpsc::channel::<WalCommand>();
-        let last_seq = Arc::new(AtomicU64::new(initial_next_seq.saturating_sub(1)));
+        let last_seq = Arc::new(AtomicU64::new(prev_max_seq));
         let total_batches = Arc::new(AtomicU64::new(0));
         let total_fsyncs = Arc::new(AtomicU64::new(0));
 
@@ -95,6 +103,7 @@ impl GroupCommitWal {
                     segment_id,
                     initial_next_seq,
                     current_file,
+                    sealed_segments,
                     worker_last_seq,
                     worker_batches,
                     worker_fsyncs,
@@ -136,40 +145,60 @@ impl GroupCommitWal {
             .map_err(|_| RexError::InvalidFormat("WAL committer dropped ack".into()))?
     }
 
-    /// Rotates active WAL segment and purges obsolete older segments after a MANIFEST commit.
-    pub fn rotate_and_purge(&self) -> Result<()> {
+    /// Safely purges only WAL segments whose maximum sequence number is `<= flushed_seq`.
+    /// Segments containing concurrent unflushed writes (`seq > flushed_seq`) are NEVER deleted.
+    pub fn purge_up_to(&self, flushed_seq: u64) -> Result<()> {
         let (ack_tx, ack_rx) = mpsc::sync_channel(1);
         self.tx
-            .send(WalCommand::RotateAndPurge { ack: ack_tx })
+            .send(WalCommand::PurgeUpTo {
+                flushed_seq,
+                ack: ack_tx,
+            })
             .map_err(|_| RexError::InvalidFormat("WAL committer thread stopped".into()))?;
         ack_rx
             .recv()
             .map_err(|_| RexError::InvalidFormat("WAL committer dropped ack".into()))?
     }
 
-    /// Replays all WAL segments in order, yielding records with `seq_no > after_seq`.
-    /// Truncates torn tail records at EOF of the last segment; rejects mid-file corruption.
-    pub fn replay_after(wal_dir: impl AsRef<Path>, after_seq: u64) -> Result<(Vec<WalRecord>, u64)> {
+    /// Backward-compatible helper that purges up to `last_seq()`.
+    pub fn rotate_and_purge(&self) -> Result<()> {
+        self.purge_up_to(self.last_seq())
+    }
+
+    /// Streams WAL segments record-by-record in O(1) memory, invoking `on_record` for each
+    /// committed record with `seq_no > after_seq`. Truncates torn tail records at EOF of the
+    /// last segment and rejects mid-file corruption.
+    pub fn replay_each<F>(
+        wal_dir: impl AsRef<Path>,
+        after_seq: u64,
+        mut on_record: F,
+    ) -> Result<u64>
+    where
+        F: FnMut(WalRecord) -> Result<()>,
+    {
         let wal_dir = wal_dir.as_ref();
         if !wal_dir.exists() {
-            return Ok((Vec::new(), after_seq));
+            return Ok(after_seq);
         }
 
         let segments = list_wal_segments(wal_dir)?;
         let seg_count = segments.len();
-        let mut records = Vec::new();
         let mut max_seq = after_seq;
 
         for (seg_idx, (_, seg_path)) in segments.into_iter().enumerate() {
             let is_last_segment = seg_idx + 1 == seg_count;
-            let mut raw = Vec::new();
-            File::open(&seg_path)?.read_to_end(&mut raw)?;
+            let file = File::open(&seg_path)?;
+            let file_len = file.metadata()?.len();
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
 
-            let mut pos = 0usize;
-            let mut valid_end = 0usize;
+            let mut pos = 0u64;
+            let mut valid_end = 0u64;
+            let mut hdr = [0u8; WAL_HEADER_SIZE];
+            let mut payload_buf: Vec<u8> = Vec::new();
 
-            while pos < raw.len() {
-                if pos + WAL_HEADER_SIZE > raw.len() {
+            while pos < file_len {
+                let remaining = file_len - pos;
+                if remaining < WAL_HEADER_SIZE as u64 {
                     if is_last_segment {
                         break;
                     }
@@ -179,14 +208,16 @@ impl GroupCommitWal {
                     )));
                 }
 
-                let payload_len =
-                    u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
-                let expected_crc = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
-                let seq_no = u64::from_le_bytes(raw[pos + 8..pos + 16].try_into().unwrap());
-                let rec_type = raw[pos + 16];
-                let rec_end = pos + WAL_HEADER_SIZE + payload_len;
+                reader.read_exact(&mut hdr)?;
+                let payload_len = u32::from_le_bytes(hdr[0..4].try_into().unwrap()) as u64;
+                let expected_crc = u32::from_le_bytes(hdr[4..8].try_into().unwrap());
+                let seq_no = u64::from_le_bytes(hdr[8..16].try_into().unwrap());
+                let rec_type = hdr[16];
+                let rec_end = pos
+                    .saturating_add(WAL_HEADER_SIZE as u64)
+                    .saturating_add(payload_len);
 
-                if rec_end > raw.len() {
+                if rec_end > file_len {
                     if is_last_segment {
                         break;
                     }
@@ -196,10 +227,12 @@ impl GroupCommitWal {
                     )));
                 }
 
-                let payload = &raw[pos + WAL_HEADER_SIZE..rec_end];
-                let actual_crc = crc32fast::hash(payload);
+                payload_buf.resize(payload_len as usize, 0);
+                reader.read_exact(&mut payload_buf)?;
+
+                let actual_crc = crc32fast::hash(&payload_buf);
                 if expected_crc != actual_crc {
-                    if is_last_segment && rec_end == raw.len() {
+                    if is_last_segment && rec_end == file_len {
                         break;
                     }
                     return Err(RexError::ChecksumMismatch {
@@ -211,8 +244,8 @@ impl GroupCommitWal {
                 if rec_type == WAL_REC_WRITE_BATCH {
                     max_seq = max_seq.max(seq_no);
                     if seq_no > after_seq {
-                        let batch = decode_device_batch(payload)?;
-                        records.push(WalRecord { seq_no, batch });
+                        let batch = decode_device_batch(&payload_buf)?;
+                        on_record(WalRecord { seq_no, batch })?;
                     }
                 } else {
                     return Err(RexError::InvalidFormat(format!(
@@ -224,13 +257,24 @@ impl GroupCommitWal {
                 valid_end = pos;
             }
 
-            if valid_end < raw.len() && is_last_segment {
+            drop(reader);
+            if valid_end < file_len && is_last_segment {
                 let f = OpenOptions::new().write(true).open(&seg_path)?;
-                f.set_len(valid_end as u64)?;
+                f.set_len(valid_end)?;
                 f.sync_all()?;
             }
         }
 
+        Ok(max_seq)
+    }
+
+    /// Replays all WAL segments in order, collecting records with `seq_no > after_seq`.
+    pub fn replay_after(wal_dir: impl AsRef<Path>, after_seq: u64) -> Result<(Vec<WalRecord>, u64)> {
+        let mut records = Vec::new();
+        let max_seq = Self::replay_each(wal_dir, after_seq, |rec| {
+            records.push(rec);
+            Ok(())
+        })?;
         Ok((records, max_seq))
     }
 }
@@ -253,30 +297,36 @@ fn wal_committer_loop(
     mut segment_id: u64,
     mut next_seq: u64,
     mut current_file: File,
+    mut sealed_segments: Vec<(u64, u64)>,
     last_seq_atomic: Arc<AtomicU64>,
     total_batches: Arc<AtomicU64>,
     total_fsyncs: Arc<AtomicU64>,
 ) {
     let mut current_size: u64 = 0;
+    let mut current_max_seq: u64 = 0;
     let mut write_buf: Vec<u8> = Vec::with_capacity(256 * 1024);
 
     while let Ok(first_cmd) = rx.recv() {
         let mut pending_appends: Vec<(Vec<u8>, SyncSender<Result<u64>>)> = Vec::new();
-        let mut pending_rotate: Option<SyncSender<Result<()>>> = None;
+        let mut pending_purge: Option<(u64, SyncSender<Result<()>>)> = None;
         let mut shutdown = false;
 
         match first_cmd {
             WalCommand::Append { payload, ack } => pending_appends.push((payload, ack)),
-            WalCommand::RotateAndPurge { ack } => pending_rotate = Some(ack),
+            WalCommand::PurgeUpTo { flushed_seq, ack } => {
+                pending_purge = Some((flushed_seq, ack));
+            }
             WalCommand::Shutdown => shutdown = true,
         }
 
         // Non-blocking drain to coalesce concurrent writers into ONE Group Commit!
-        while pending_appends.len() < MAX_GROUP_COMMIT_BATCH && pending_rotate.is_none() && !shutdown
+        while pending_appends.len() < MAX_GROUP_COMMIT_BATCH && pending_purge.is_none() && !shutdown
         {
             match rx.try_recv() {
                 Ok(WalCommand::Append { payload, ack }) => pending_appends.push((payload, ack)),
-                Ok(WalCommand::RotateAndPurge { ack }) => pending_rotate = Some(ack),
+                Ok(WalCommand::PurgeUpTo { flushed_seq, ack }) => {
+                    pending_purge = Some((flushed_seq, ack));
+                }
                 Ok(WalCommand::Shutdown) => shutdown = true,
                 Err(_) => break,
             }
@@ -313,6 +363,7 @@ fn wal_committer_loop(
                 Ok(()) => {
                     current_size += write_buf.len() as u64;
                     if let Some((last, _)) = assigned.last() {
+                        current_max_seq = current_max_seq.max(*last);
                         last_seq_atomic.store(*last, Ordering::Release);
                     }
                     total_batches.fetch_add(assigned.len() as u64, Ordering::Relaxed);
@@ -320,11 +371,16 @@ fn wal_committer_loop(
                         let _ = ack.send(Ok(seq));
                     }
                     if current_size >= max_segment_bytes {
-                        if let Ok((new_id, new_f)) = rotate_segment(&wal_dir, segment_id, &current_file)
+                        let sealed_id = segment_id;
+                        let sealed_max = current_max_seq;
+                        if let Ok((new_id, new_f)) =
+                            rotate_segment(&wal_dir, segment_id, &current_file)
                         {
+                            sealed_segments.push((sealed_id, sealed_max));
                             segment_id = new_id;
                             current_file = new_f;
                             current_size = 0;
+                            current_max_seq = 0;
                         }
                     }
                 }
@@ -337,13 +393,32 @@ fn wal_committer_loop(
             }
         }
 
-        if let Some(ack) = pending_rotate {
-            let res = rotate_segment(&wal_dir, segment_id, &current_file).and_then(|(nid, nf)| {
-                segment_id = nid;
-                current_file = nf;
-                current_size = 0;
-                purge_segments_before(&wal_dir, segment_id)
-            });
+        if let Some((flushed_seq, ack)) = pending_purge {
+            let res = (|| -> Result<()> {
+                // Only seal & rotate the active segment if ALL its records are already safely flushed.
+                if current_size > 0 && current_max_seq <= flushed_seq {
+                    let sealed_id = segment_id;
+                    let sealed_max = current_max_seq;
+                    let (nid, nf) = rotate_segment(&wal_dir, segment_id, &current_file)?;
+                    sealed_segments.push((sealed_id, sealed_max));
+                    segment_id = nid;
+                    current_file = nf;
+                    current_size = 0;
+                    current_max_seq = 0;
+                }
+
+                // Delete ONLY sealed segments whose max_seq <= flushed_seq
+                let mut remaining = Vec::with_capacity(sealed_segments.len());
+                for (sid, smax) in sealed_segments.drain(..) {
+                    if smax <= flushed_seq {
+                        let _ = fs::remove_file(wal_segment_path(&wal_dir, sid));
+                    } else {
+                        remaining.push((sid, smax));
+                    }
+                }
+                sealed_segments = remaining;
+                Ok(())
+            })();
             let _ = ack.send(res);
         }
 
@@ -364,16 +439,6 @@ fn rotate_segment(wal_dir: &Path, cur_id: u64, cur_file: &File) -> Result<(u64, 
         .read(true)
         .open(&seg_path)?;
     Ok((next_id, new_file))
-}
-
-fn purge_segments_before(wal_dir: &Path, active_id: u64) -> Result<()> {
-    let segments = list_wal_segments(wal_dir)?;
-    for (id, path) in segments {
-        if id < active_id {
-            let _ = fs::remove_file(path);
-        }
-    }
-    Ok(())
 }
 
 fn wal_segment_path(dir: &Path, id: u64) -> PathBuf {
