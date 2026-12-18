@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -10,7 +10,7 @@ use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError};
 use rexdb_file::ColumnData;
 use rexdb_query::{QueryEngine, QueryResult};
 use rexdb_schema::{AuthSession, AuthStore, Privilege};
-use rexdb_storage::RexEngine;
+use rexdb_storage::{CompactionStats, RexEngine};
 
 use crate::http::{
     json_escape, read_http_request, write_http_html_ka, write_http_json, write_http_json_ka,
@@ -87,6 +87,62 @@ impl TenantRateLimiter {
         } else {
             false
         }
+    }
+}
+
+/// Background-compaction visibility (H9): attempt counters and the last
+/// outcome, written by the maintenance thread and read by the
+/// `/api/v1/metrics` renderer. Only compactions run by the background
+/// maintenance thread are counted; manual `/api/v1/admin/compact` calls are not.
+#[derive(Default)]
+pub(crate) struct CompactionTelemetry {
+    total: AtomicU64,
+    failed_total: AtomicU64,
+    last_duration_ms: AtomicU64,
+    /// 0 = never ran, 1 = ok, 2 = failed
+    last_status: AtomicU8,
+    last_error: Mutex<Option<String>>,
+}
+
+impl CompactionTelemetry {
+    /// Records one background compaction attempt. A failure is logged and
+    /// counted but never changes the retry cadence of the maintenance loop.
+    pub(crate) fn record(&self, duration: Duration, result: &Result<CompactionStats>) {
+        self.total.fetch_add(1, Ordering::Relaxed);
+        self.last_duration_ms
+            .store(duration.as_millis() as u64, Ordering::Relaxed);
+        match result {
+            Ok(_) => self.last_status.store(1, Ordering::Relaxed),
+            Err(e) => {
+                self.failed_total.fetch_add(1, Ordering::Relaxed);
+                self.last_status.store(2, Ordering::Relaxed);
+                *self.last_error.lock().unwrap() = Some(e.to_string());
+            }
+        }
+    }
+
+    /// Renders the `compaction_*` fields for the metrics JSON object.
+    pub(crate) fn metrics_json(&self) -> String {
+        let ran = self.last_status.load(Ordering::Relaxed);
+        let status = match ran {
+            1 => "ok",
+            2 => "failed",
+            _ => "never",
+        };
+        let duration = if ran == 0 {
+            "null".to_string()
+        } else {
+            self.last_duration_ms.load(Ordering::Relaxed).to_string()
+        };
+        let error = match self.last_error.lock().unwrap().as_deref() {
+            Some(e) => format!(r#""{}""#, json_escape(e)),
+            None => "null".to_string(),
+        };
+        format!(
+            r#""compaction_total":{},"compaction_failed_total":{},"compaction_last_duration_ms":{duration},"compaction_last_status":"{status}","compaction_last_error":{error}"#,
+            self.total.load(Ordering::Relaxed),
+            self.failed_total.load(Ordering::Relaxed),
+        )
     }
 }
 
@@ -184,11 +240,14 @@ impl RexServer {
             .max_requests_per_sec_per_tenant
             .map(|limit| Arc::new(TenantRateLimiter::with_window(limit, self.config.rate_limit_window)));
 
+        let telemetry = Arc::new(CompactionTelemetry::default());
+
         let maint_handle = spawn_maintenance_thread(
             Arc::clone(&self.engine),
             Arc::clone(&running),
             self.config.compact_interval_secs,
             self.config.ttl_reclaim_interval_secs,
+            Arc::clone(&telemetry),
         );
 
         let worker_count = self.config.max_connections.clamp(4, 64);
@@ -204,6 +263,7 @@ impl RexServer {
             let counter = Arc::clone(&active_conns);
             let limiter = rate_limiter.clone();
             let run_flag = Arc::clone(&running);
+            let telemetry = Arc::clone(&telemetry);
 
             let h = thread::Builder::new()
                 .name(format!("rexdb-http-worker-{idx}"))
@@ -227,6 +287,7 @@ impl RexServer {
                         &c,
                         limiter.as_deref(),
                         &run_flag,
+                        &telemetry,
                     );
                     counter.fetch_sub(1, Ordering::AcqRel);
                 })?;
@@ -293,6 +354,7 @@ fn spawn_maintenance_thread(
     running: Arc<AtomicBool>,
     compact_secs: Option<u64>,
     ttl_secs: Option<u64>,
+    telemetry: Arc<CompactionTelemetry>,
 ) -> Option<JoinHandle<()>> {
     let comp_dur = compact_secs.filter(|&s| s > 0).map(Duration::from_secs);
     let ttl_dur = ttl_secs.filter(|&s| s > 0).map(Duration::from_secs);
@@ -309,7 +371,14 @@ fn spawn_maintenance_thread(
             }
             if let Some(d) = comp_dur {
                 if last_comp.elapsed() >= d {
-                    let _ = engine.compact();
+                    let started = Instant::now();
+                    let res = engine.compact();
+                    telemetry.record(started.elapsed(), &res);
+                    if let Err(e) = &res {
+                        // H9: background compaction failures used to be
+                        // silently discarded; log them, keep the cadence.
+                        eprintln!("rexdb-server: background compaction failed: {e}");
+                    }
                     last_comp = Instant::now();
                 }
             }
@@ -338,6 +407,7 @@ fn handle_connection(
     cfg: &ServerConfig,
     rate_limiter: Option<&TenantRateLimiter>,
     running: &AtomicBool,
+    telemetry: &CompactionTelemetry,
 ) {
     let ka_idle = Duration::from_millis(cfg.io_timeout_ms.min(2_000));
     for req_idx in 0..MAX_KEEP_ALIVE_REQUESTS {
@@ -367,7 +437,16 @@ fn handle_connection(
         };
 
         let keep_alive = req.wants_keep_alive() && (req_idx + 1 < MAX_KEEP_ALIVE_REQUESTS);
-        let write_ok = handle_single_request(stream, &req, engine, auth, cfg, rate_limiter, keep_alive);
+        let write_ok = handle_single_request(
+            stream,
+            &req,
+            engine,
+            auth,
+            cfg,
+            rate_limiter,
+            keep_alive,
+            telemetry,
+        );
         if !keep_alive || !write_ok {
             break;
         }
@@ -382,6 +461,7 @@ fn handle_single_request(
     cfg: &ServerConfig,
     rate_limiter: Option<&TenantRateLimiter>,
     keep_alive: bool,
+    telemetry: &CompactionTelemetry,
 ) -> bool {
     if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html" | "/console") {
         let res = if cfg.console_enabled {
@@ -504,7 +584,7 @@ fn handle_single_request(
                     return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
-            (200, "OK", build_metrics_json(engine))
+            (200, "OK", build_metrics_json(engine, telemetry))
         }
         ("GET", "/api/v1/schema") => {
             if let Some(sess) = session_opt.as_ref() {
@@ -739,7 +819,7 @@ fn handle_admin_ttl(
     }
 }
 
-fn build_metrics_json(engine: &RexEngine) -> String {
+fn build_metrics_json(engine: &RexEngine, telemetry: &CompactionTelemetry) -> String {
     let pool = engine.memory_pool();
     let wal = engine.wal_stats();
     let (templates, tables, devices) = engine.schema_snapshot();
@@ -749,7 +829,7 @@ fn build_metrics_json(engine: &RexEngine) -> String {
         None => ("null".to_string(), "null".to_string()),
     };
     format!(
-        r#"{{"max_memory_bytes":{},"total_used_bytes":{},"effective_used_bytes":{},"watermark_level":"{:?}","global_allocator_active":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"pools":{{"write_buffer":{{"used":{},"limit":{}}},"meta_index":{{"used":{},"limit":{}}},"query_exec":{{"used":{},"limit":{}}},"compaction":{{"used":{},"limit":{}}}}},"wal":{{"total_batches":{},"total_fsyncs":{},"sync_mode":"{:?}"}},"disk":{{"mode":"{:?}","available_bytes":{},"total_bytes":{}}},"active_files":{},"device_count":{},"table_count":{},"template_count":{}}}"#,
+        r#"{{"max_memory_bytes":{},"total_used_bytes":{},"effective_used_bytes":{},"watermark_level":"{:?}","global_allocator_active":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"pools":{{"write_buffer":{{"used":{},"limit":{}}},"meta_index":{{"used":{},"limit":{}}},"query_exec":{{"used":{},"limit":{}}},"compaction":{{"used":{},"limit":{}}}}},"wal":{{"total_batches":{},"total_fsyncs":{},"sync_mode":"{:?}"}},"disk":{{"mode":"{:?}","available_bytes":{},"total_bytes":{}}},"active_files":{},"device_count":{},"table_count":{},"template_count":{},{}"}}"#,
         pool.max_memory_bytes(),
         pool.total_used_bytes(),
         pool.effective_used_bytes(),
@@ -774,7 +854,8 @@ fn build_metrics_json(engine: &RexEngine) -> String {
         engine.active_file_count(),
         devices.len(),
         tables.len(),
-        templates.len()
+        templates.len(),
+        telemetry.metrics_json()
     )
 }
 
@@ -1345,5 +1426,38 @@ mod tests {
         // Missing target after FROM is an error
         assert!(extract_sql_acl_target("SELECT LAST(x) FROM   ").is_err());
         assert!(extract_sql_acl_target("SELECT LAST(x)").is_err());
+    }
+
+    #[test]
+    fn test_h9_compaction_telemetry_counts_and_reports_failures() {
+        let tele = CompactionTelemetry::default();
+
+        // Before any attempt: never ran, no duration, no error.
+        let json = tele.metrics_json();
+        assert!(json.contains(r#""compaction_total":0"#), "json={json}");
+        assert!(json.contains(r#""compaction_failed_total":0"#), "json={json}");
+        assert!(json.contains(r#""compaction_last_duration_ms":null"#), "json={json}");
+        assert!(json.contains(r#""compaction_last_status":"never""#), "json={json}");
+        assert!(json.contains(r#""compaction_last_error":null"#), "json={json}");
+
+        // A failed attempt is counted, keeps the error text and marks the status.
+        tele.record(
+            Duration::from_millis(12),
+            &Err(RexError::InvalidArgument("compaction boom".into())),
+        );
+        let json = tele.metrics_json();
+        assert!(json.contains(r#""compaction_total":1"#), "json={json}");
+        assert!(json.contains(r#""compaction_failed_total":1"#), "json={json}");
+        assert!(json.contains(r#""compaction_last_status":"failed""#), "json={json}");
+        assert!(json.contains(r#""compaction_last_error":"Invalid argument: compaction boom""#), "json={json}");
+        assert!(!json.contains(r#""compaction_last_duration_ms":null"#), "json={json}");
+
+        // A subsequent success updates the last status but keeps the failure count.
+        tele.record(Duration::from_millis(3), &Ok(CompactionStats::default()));
+        let json = tele.metrics_json();
+        assert!(json.contains(r#""compaction_total":2"#), "json={json}");
+        assert!(json.contains(r#""compaction_failed_total":1"#), "json={json}");
+        assert!(json.contains(r#""compaction_last_status":"ok""#), "json={json}");
+        assert!(json.contains(r#""compaction_last_error":"Invalid argument: compaction boom""#), "json={json}");
     }
 }

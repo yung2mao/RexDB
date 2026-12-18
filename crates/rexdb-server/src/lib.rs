@@ -671,6 +671,64 @@ mod tests {
     }
 
     #[test]
+    fn test_h9_metrics_expose_background_compaction_telemetry() {
+        let dir = std::env::temp_dir().join("rexdb_h9_compaction_metrics");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                compact_interval_secs: Some(1),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        // Before the background thread ran, the metrics report "never".
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", None, "");
+        assert_eq!(code, 200);
+        assert!(metrics.contains(r#""compaction_last_status":"never""#), "metrics={metrics}");
+        assert!(metrics.contains(r#""compaction_total":0"#), "metrics={metrics}");
+
+        // Flush two files in the same partition; the 1s background scheduler
+        // compacts them into one and the telemetry must reflect the attempt.
+        let base_ts: i64 = 1_765_814_400_000;
+        let p1 = format!("root.h9.dev power_kw=10.0 {}\n", base_ts + 1_000);
+        let p2 = format!("root.h9.dev power_kw=20.0 {}\n", base_ts + 60_000);
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &p1).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &p2).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+        assert_eq!(engine.active_file_count(), 2);
+
+        for _ in 0..50 {
+            if engine.active_file_count() == 1 {
+                break;
+            }
+            thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert_eq!(engine.active_file_count(), 1, "background compaction must merge 2 -> 1");
+
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", None, "");
+        assert_eq!(code, 200);
+        assert!(metrics.contains(r#""compaction_last_status":"ok""#), "metrics={metrics}");
+        assert!(
+            metrics.contains(r#""compaction_total":1"#) || metrics.contains(r#""compaction_total":2"#),
+            "metrics={metrics}"
+        );
+        assert!(metrics.contains(r#""compaction_failed_total":0"#), "metrics={metrics}");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_h7_curve_json_exposes_sum_first_last_and_timestamps() {
         let dir = std::env::temp_dir().join("rexdb_h7_curve_json");
         let _ = fs::remove_dir_all(&dir);
