@@ -124,3 +124,77 @@ worker 独立对照原始数据复核，**三处全部同意 TESTER 结论**，�
 - 环境调查已单独成文：`reports/2026-12-18-clean-test-machine-env-survey.md`（含对 S3/S4 的逐项含义）。
 - 关键缺口：musl target 未装、Docker Hub 直连不通（mirror 未实测）、SELinux Enforcing、THP `always`、xfs 与 .200 的 ext4 不可直接横向对比。
 - `--max-load-delta-ratio`：16 核下默认阈值 8.0 可能仍把 B4 自身稳态判脏，建议 E2 沿用 0.9（推测，待实测）。
+
+## 8. 追加要求（客户端进程化 / 按查询类型统计 / active_files 采样）— 2026-12-18
+
+pm 依据 DEV 的 S2 中间发现给 S1 追加第 4 条「客户端与统计口径」。本节记录第二批追加的实现与验证。可改范围、红线、环境同第一批。
+
+### 8.1 Commit
+
+| Commit | 主题 | 内容 |
+|---|---|---|
+| `263ae60` | `docs(test): fix interim report S4 B4 column to merged CLEAN medians` | 第 4 处更正（见 8.2） |
+| `bb44da8` | `docs(test): commit clean-machine env survey raw archive` | 环境原始输出强制入库（见 8.3） |
+| `ab442ac` | `test(bench): process-mode mixed client, per-query-type read latency, active_files sampling` | 客户端进程化 + 按查询类型统计 + active_files 采样（见 8.4） |
+| `aa515cc` | `Merge branch 'master' into test/clean-machine-harness` | 合并 master |
+
+**合并说明（实测）**：任务下发时 master 头为 `65fe8c1`，合并时 master 已前进到 **`ad66e4e`**（`docs(spec): finalize attribution matrix, harness additions and hardening H9/H10`），按指示合当时前头。master 侧合入 4 个 commit：`914035d`（README/deploy 对齐 + 新增 `.gitattributes`）、`8eb8e98`（rexdb.conf.example 注释）、`65fe8c1`（production hardening round 1 spec）、`ad66e4e`。合并无冲突；`.gitattributes`（`*.py`/`*.sh` 等强制 `eol=lf`）合入后 `git status` 与 `git status --porcelain`（0 行）均显示干净，**没有任何文件因行尾被标记为已修改**，无行尾变化需要拒绝提交。
+
+合并后 `git log --oneline -5`：
+
+```
+aa515cc Merge branch 'master' into test/clean-machine-harness
+ab442ac test(bench): process-mode mixed client, per-query-type read latency, active_files sampling
+263ae60 docs(test): fix interim report S4 B4 column to merged CLEAN medians
+bb44da8 docs(test): commit clean-machine env survey raw archive
+ad66e4e docs(spec): finalize attribution matrix, harness additions and hardening H9/H10
+```
+
+### 8.2 第 4 处更正（§4 B4 列差值口径）
+
+TESTER 裁决：原句（读 QPS +1,756 / 读 P99 −9.9 ms / 写 −683K / 写 P99 +80 ms）取自**首轮** `2026-12-18-host200-b4-dual/summary.md` 第 3 节 CLEAN 汇总（`disk - shm`：+1,755.85 / −9.878 / −684,567.65 / +79.684，当时 shm n=1、disk n=2），而同表上一行用合并 3 个 shm 干净样本的中位——同表两行口径不一致。worker 已打开该文件核实四个数逐一吻合。改为合并 CLEAN 中位（shm n=3 / disk n=5）：写吞吐 **−680,116 pts/s（−68.6%）**、写 P99 **+81.2 ms**、读 QPS **+1,827.7**、读 P99 **−10.82 ms**，并在更正记录加第 4 条。§1「唯二的 3 次读请求失败」改为「读请求失败只出现在两个样本里，各 3 次」。
+
+### 8.3 环境原始输出入库
+
+`reports/perf-data/2026-12-18-clean-machine-env/`（17 项探测输出 + run_survey.sh + selfcheck_output.txt + smoke_runB.sh，20 个文件）经两道扫描后 `git add -f` 入库：模式扫描（password/passwd/user:pass@/secret/token 等模式，排除良性命中）无结果；再把连接文件中的密码值逐文件做**程序化包含测试**（脚本运行时读取密码，只输出命中数，不打印密码值）：20 个文件 0 命中；主机 IP 仅出现在 `17_identity.txt`（允许）。既有目录 `2026-12-18-host200/`、`2026-12-17-hostA*` 未动（不在本 worktree）。S1 本机短跑 JSON 当时按验收要求已删除，无可入库项。提交后 `git ls-files reports/perf-data` 共 20 行（全部为 `2026-12-18-clean-machine-env/` 下文件，见 8.1 的 commit `bb44da8` 文件清单）。
+
+### 8.4 改动说明与新字段口径
+
+**perf_http_bench.py（mixed）**
+
+- `--client-mode process|thread`，**默认 `process`**。process：每个写/读 worker 一个 OS 进程（模块顶层可 pickle 的 `_mixed_writer_worker` / `_mixed_reader_worker`，Windows spawn 兼容，`if __name__ == "__main__"` 保护已存在且实测不递归拉起子进程）；每个 worker 按自己收到 duration 算截止时间自行停止；父进程 join 带超时（duration + 35s 余量，覆盖最坏 15s×2 超时的收尾请求），超时则 terminate 并把数量记进 `client_worker_terminated`（不给缺失 worker 补 0）；预热仍在父进程；子进程延迟数组/计数/失败记录经队列带回父进程统一合并、重新截断 100 条。结果 JSON 结构两种模式**完全一致**，带 `client_mode` 字段。thread 模式保留原语义，只用于量化客户端放大。
+- 读延迟按查询类型分：`read.last`（`SELECT LAST(power_kw)…`）与 `read.agg`（`SELECT AVG … GROUP BY TIME(15m)`）各含 `count`、`qps`、`errors`、`latency`（与 `summarize_latencies` 同一套字段）、六类别 `failure_counts`；`read.qps` / `read.errors` / `read.latency` / `read.failure_counts` 保留为**合计**，count 与 errors 严格等于两部分之和（实测断言通过）。合计 failure_counts 与两类 failure_counts 之和也一致（每条失败在 recorder 与 per-type 计数各记一次，同一 `classify_failure`）。
+- 计数语义不变：`verified_written_rows` / `total_points` / `errors` / `rejected_items` 算法未动；S1 的 failures 机制与读写分开计数在新模式下照常。
+- 实现：`FailureRecorder.record` 现在返回类别名（供 per-type 计数共用同一分类）；进程模式父进程起**收集线程**与 join 并发排空队列，避免大结果（数十万浮点）把子进程阻塞在管道缓冲上造成假超时。
+
+**perf_shared_host_runner.py**
+
+- 新增 `--client-mode process|thread`（默认 process，与驱动一致），只传给 b4 的 mixed 驱动调用；进 summary `config` 与 `summary.md` 配置段（新增「客户端模式」行）。
+- `extract_key_metrics`（b4）新增 `read_last_qps`、`read_last_p50_ms`、`read_last_p99_ms`、`read_agg_qps`、`read_agg_p50_ms`、`read_agg_p99_ms`（合计三键原样保留），进逐轮 metrics、§2 逐轮表（新增 读LAST P99 / 读AGG P99 两列）与 §3 中位数表（keys 全表）。脏样本规则零改动。
+- 新增 `ActiveFilesSampler`：试验窗口内每秒（与 CPU 采样同节拍）`GET /api/v1/metrics` 取 `active_files`，写进该轮噪声记录 `noise.active_files`：`{sample_count, sample_errors, interval_sec, first, last, min, max, series}`，`series` 为逐秒 `{ts_epoch_ms, active_files}` 原始序列（保留在 summary.json 对应 trial 内）。采样失败（连接失败/非 200/解析失败）只 `sample_errors += 1`，不影响试验成败、不影响 CLEAN/DIRTY；`metrics_after` 取法不变。中断时 partial JSON 增加 `active_files_partial`。summary.md §4 增加 af 汇总表与口径说明。
+
+### 8.5 验收（合并后分支头 `aa515cc` 上执行）
+
+1. `cargo check --workspace --all-targets` → 0 errors / 0 warnings（`Finished dev profile in 0.34s`，exit 0）。
+2. `cargo test --workspace` → **60 passed / 0 failed**（汇总行 `total passed: 60 failed: 0`）。
+3. `python -m py_compile scripts/perf_http_bench.py scripts/perf_shared_host_runner.py scripts/remote_exec.py` → exit 0；三脚本 `--help` 正常，`--client-mode` 出现在 bench 与 runner 的帮助里（`[--client-mode {process,thread}]`）。
+4. `python scripts/selfcheck_perf_tools.py` → **6 组全 PASS**（新增第 5 组：打桩 `ActiveFilesSampler`——6 个样本的 first/last/min/max/series 与 sample_errors 路径；第 6 组：`_aggregate_mixed_results` 合成结果的不变量——count/errors 合计=两部分和、per-type counts、`client_worker_terminated` 透传）。
+5. 本机短跑（release `rexdb-server.exe`，数据目录在 `$LOCALAPPDATA/Temp/rexdb_s1b_smoke`，跑完已清理、无残留进程；两次运行的完整 JSON 归档在 `reports/perf-data/2026-12-18-clean-machine-env/s1b-smoke/`）：
+   - 进程模式（默认）mixed 20 s：`client_mode: "process"`、`client_worker_terminated: 0`、`read.last` / `read.agg` 齐全，count 12,784 / 12,783，合计 count = 25,567 = 两部分和 ✓，读写两侧 errors=0、`failures=[]`、全零类别齐全 ✓。
+   - 线程模式同负载 20 s：结构一致，`client_mode: "thread"` ✓。
+   - **并排对比（证据性质声明）**：本机 Windows 不是基准环境，且两种模式写吞吐差异巨大（GIL 释放后写快 2.4 倍，读压到的负载也不同），下表只证明「两种模式都能跑、字段都在、invariant 成立」，**不能当作客户端放大比例的结论**（A 组在测试机上的对照数据才作数）：
+
+     | 指标 | process | thread |
+     |---|---:|---:|
+     | write.pts/s | 1,025,377 | 425,844 |
+     | write.P99 (ms) | 6.16 | 17.93 |
+     | read.P50 合计 (ms) | 0.78 | 6.19 |
+     | read.P99 合计 (ms) | 28.71 | 17.49 |
+     | read.last QPS / P50 / P99 | 590 / 0.57 / 3.10 | 300 / 5.05 / 14.33 |
+     | read.agg QPS / P50 / P99 | 590 / 2.99 / 35.95 | 300 / 7.26 / 18.94 |
+
+### 8.6 未在真实 Linux 上验证的项（追加部分）
+
+1. 进程模式 worker 在 Linux 上的 spawn/fork 行为与 `multiprocessing.Value` 等未实测（Windows spawn 已实测；Linux 上 `multiprocessing` 默认 fork，代码路径同一套，属推测兼容）。
+2. runner 的 `--client-mode` 真实传参链路未在 Linux 上跑过（代码路径与 config 记录已自检覆盖）。
+3. `ActiveFilesSampler` 对真实服务端 `/api/v1/metrics` 的每秒轮询未实测（Windows 端到端跑过 runner，但 `/api/v1/metrics` 采样在 Windows 上同样工作过一次——见第一批的端到端试验；Linux 下留 S3 预演验证）。
