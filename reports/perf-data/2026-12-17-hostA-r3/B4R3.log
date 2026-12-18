@@ -1,0 +1,6 @@
+[19:49:37] b4r3 ready (pid 27813, waited ~0s)
+[19:49:37] --- B4 start (step-ms 100): loadavg(1/5/10)=4.35/2.57/1.76 ---
+[19:51:38] B4 exit=0: loadavg(1/5/10)=6.97/4.11/2.41
+[19:51:38] data files after B4: 10 .rxf, 59M
+[19:51:38] b4r3 server: VmHWM: 153860 kB;VmRSS: 122024 kB;
+[19:51:39] STAGE B4 DONE

@@ -1,0 +1,13 @@
+DEBUG: srv pid 64012 poll None
+DEBUG: health probe 0 -> False
+DEBUG: health probe 1 -> False
+DEBUG: health probe 2 -> False
+DEBUG: health probe 3 -> False
+DEBUG: health probe 4 -> False
+DEBUG: health probe 5 -> False
+DEBUG-SUBPROC-HAMMER rc=0
+before-burst alive: True
+burst: 2000 queries, conc=8, elapsed=0.7s
+  ok=2000 other_http=0 refused/err=0
+after-burst alive: True
+

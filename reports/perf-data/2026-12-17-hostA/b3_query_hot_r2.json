@@ -1,0 +1,80 @@
+{
+  "mode": "query",
+  "multiprocess": true,
+  "concurrency": 8,
+  "iterations": 1600,
+  "benchmarks": {
+    "LAST": {
+      "qps": 23536.7,
+      "errors": 0,
+      "latency": {
+        "count": 1600,
+        "avg_ms": 0.192,
+        "p50_ms": 0.133,
+        "p95_ms": 0.332,
+        "p99_ms": 0.744,
+        "max_ms": 6.651
+      }
+    },
+    "ROLLUP_15M_96PT": {
+      "qps": 12573.7,
+      "errors": 0,
+      "latency": {
+        "count": 1600,
+        "avg_ms": 0.419,
+        "p50_ms": 0.306,
+        "p95_ms": 0.676,
+        "p99_ms": 1.205,
+        "max_ms": 10.709
+      }
+    },
+    "ROLLUP_1M": {
+      "qps": 13261.4,
+      "errors": 0,
+      "latency": {
+        "count": 1600,
+        "avg_ms": 0.385,
+        "p50_ms": 0.269,
+        "p95_ms": 0.738,
+        "p99_ms": 1.391,
+        "max_ms": 15.338
+      }
+    },
+    "ROLLUP_1H": {
+      "qps": 17578.7,
+      "errors": 0,
+      "latency": {
+        "count": 1600,
+        "avg_ms": 0.284,
+        "p50_ms": 0.203,
+        "p95_ms": 0.446,
+        "p99_ms": 0.592,
+        "max_ms": 11.28
+      }
+    },
+    "COUNTER_DELTA_15M": {
+      "qps": 16850.2,
+      "errors": 0,
+      "latency": {
+        "count": 1600,
+        "avg_ms": 0.323,
+        "p50_ms": 0.226,
+        "p95_ms": 0.494,
+        "p99_ms": 0.753,
+        "max_ms": 19.534
+      }
+    },
+    "INTEGRAL_1H": {
+      "qps": 17680.5,
+      "errors": 0,
+      "latency": {
+        "count": 1600,
+        "avg_ms": 0.328,
+        "p50_ms": 0.25,
+        "p95_ms": 0.519,
+        "p99_ms": 0.804,
+        "max_ms": 10.077
+      }
+    }
+  }
+}

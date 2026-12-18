@@ -1,0 +1,14 @@
+[17:48:10] --- b3_r1 cold start: loadavg(1/5/10)=1.33/1.50/1.34 ---
+[17:48:11] b3_r1 cold exit=0: loadavg(1/5/10)=1.33/1.50/1.34
+[17:48:12] b3_r1 hot  exit=0: loadavg(1/5/10)=1.33/1.50/1.34
+[17:48:12] b3_r1 server: VmHWM: 7040 kB;VmRSS: 5520 kB;Threads: 68;
+[17:48:17] --- b3_r2 cold start: loadavg(1/5/10)=1.31/1.49/1.34 ---
+[17:48:18] b3_r2 cold exit=0: loadavg(1/5/10)=1.28/1.48/1.34
+[17:48:18] b3_r2 hot  exit=0: loadavg(1/5/10)=1.28/1.48/1.34
+[17:48:18] b3_r2 server: VmHWM: 5828 kB;VmRSS: 4980 kB;Threads: 68;
+[17:48:23] --- b3_r3 cold start: loadavg(1/5/10)=1.26/1.47/1.34 ---
+[17:48:24] b3_r3 cold exit=0: loadavg(1/5/10)=1.26/1.47/1.34
+[17:48:25] b3_r3 hot  exit=0: loadavg(1/5/10)=1.26/1.47/1.34
+7.7M	/root/rexdb_perf_b2_ka_r1
+[17:48:25] b3_r3 server: VmHWM: 6904 kB;VmRSS: 5676 kB;Threads: 68;
+[17:48:28] STAGE B3 DONE
