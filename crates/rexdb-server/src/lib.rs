@@ -671,6 +671,144 @@ mod tests {
     }
 
     #[test]
+    fn test_h10_request_counters_per_route_category() {
+        let dir = std::env::temp_dir().join("rexdb_h10_request_counters");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+
+        // alice: write-only on root.st01 (so an admin call is a 403 and a
+        // read query is a 403, both counted as non-failures).
+        auth.create_role("st01_writer").unwrap();
+        auth.grant_rule(
+            "st01_writer",
+            AclRule {
+                scope: AclScope::PathPrefix("root.st01".into()),
+                privilege: Privilege::Write,
+            },
+        )
+        .unwrap();
+        auth.create_user("alice", "passA").unwrap();
+        auth.grant_role("alice", "st01_writer").unwrap();
+        auth.create_role("superadmin").unwrap();
+        auth.grant_rule(
+            "superadmin",
+            AclRule {
+                scope: AclScope::Global,
+                privilege: Privilege::Admin,
+            },
+        )
+        .unwrap();
+        auth.create_user("root", "rootpass").unwrap();
+        auth.grant_role("root", "superadmin").unwrap();
+
+        let handle = RexServer::new(
+            engine,
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                auth_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let base: i64 = 1_765_814_400_000;
+
+        // write_ilp: 200
+        let ilp = format!("root.st01.inv01 power_kw=11.5 {}\n", base + 1_000);
+        assert_eq!(
+            send_http(addr, "POST", "/api/v1/write/ilp", Some(("alice", "passA")), &ilp).0,
+            200
+        );
+
+        // query_last: 200
+        let (code, _) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            Some(("root", "rootpass")),
+            "SELECT LAST(power_kw) FROM root.st01.inv01",
+        );
+        assert_eq!(code, 200);
+
+        // query_rollup: 200
+        let rollup = format!(
+            "SELECT AVG(power_kw) FROM root.st01.inv01 WHERE time >= {base} AND time <= {} GROUP BY TIME(15m)",
+            base + 3_600_000
+        );
+        let (code, _) = send_http(addr, "POST", "/api/v1/query", Some(("root", "rootpass")), &rollup);
+        assert_eq!(code, 200);
+
+        // query_range (INTEGRAL): 200
+        let integral = format!(
+            "SELECT INTEGRAL(power_kw) FROM root.st01.inv01 WHERE time >= {base} AND time <= {}",
+            base + 3_600_000
+        );
+        let (code, _) = send_http(addr, "POST", "/api/v1/query", Some(("root", "rootpass")), &integral);
+        assert_eq!(code, 200);
+
+        // query_last again, this time a 403 (counts in total, not failed)
+        let (code, _) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            Some(("alice", "passA")),
+            "SELECT LAST(power_kw) FROM root.st01.inv01",
+        );
+        assert_eq!(code, 403);
+
+        // admin: 403 for the write-only tenant
+        let (code, _) = send_http(addr, "POST", "/api/v1/admin/compact", Some(("alice", "passA")), "");
+        assert_eq!(code, 403);
+
+        // admin: 500 (unix only — flush fails after the data dir is removed;
+        // on Windows open files block removal so this step is skipped there)
+        #[cfg(unix)]
+        {
+            let data_dir = std::env::temp_dir().join("rexdb_h10_request_counters");
+            std::fs::remove_dir_all(&data_dir).unwrap();
+            let (code, _) = send_http(addr, "POST", "/api/v1/admin/flush", Some(("root", "rootpass")), "");
+            assert_eq!(code, 500, "flush into a removed data dir must fail");
+        }
+
+        // other: /health 200
+        assert_eq!(send_http(addr, "GET", "/health", None, "").0, 200);
+
+        // metrics snapshot; the metrics request itself is not included
+        // because its counter is recorded only after the body was rendered.
+        let (code, metrics) = send_http(addr, "GET", "/api/v1/metrics", Some(("root", "rootpass")), "");
+        assert_eq!(code, 200);
+
+        // 4xx requests are totals-only; only the 5xx is a failure.
+        let (total_obj, failed_obj) = if cfg!(unix) {
+            (
+                r#""requests_total":{"total":8,"write_ilp":1,"query_last":2,"query_rollup":1,"query_range":1,"query_other":0,"admin":2,"other":1}"#,
+                r#""requests_failed_total":{"total":1,"write_ilp":0,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":1,"other":0}"#,
+            )
+        } else {
+            (
+                r#""requests_total":{"total":7,"write_ilp":1,"query_last":2,"query_rollup":1,"query_range":1,"query_other":0,"admin":1,"other":1}"#,
+                r#""requests_failed_total":{"total":0,"write_ilp":0,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":0,"other":0}"#,
+            )
+        };
+        assert!(
+            metrics.contains(total_obj),
+            "requests_total mismatch:\n{metrics}\nexpected to contain:\n{total_obj}"
+        );
+        assert!(
+            metrics.contains(failed_obj),
+            "requests_failed_total mismatch:\n{metrics}\nexpected to contain:\n{failed_obj}"
+        );
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_h9_metrics_expose_background_compaction_telemetry() {
         let dir = std::env::temp_dir().join("rexdb_h9_compaction_metrics");
         let _ = fs::remove_dir_all(&dir);

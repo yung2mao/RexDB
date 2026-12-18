@@ -146,6 +146,136 @@ impl CompactionTelemetry {
     }
 }
 
+/// Route categories for the request counters (H10).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestCategory {
+    WriteIlp,
+    QueryLast,
+    QueryRollup,
+    QueryRange,
+    QueryOther,
+    Admin,
+    Other,
+}
+
+impl RequestCategory {
+    const ALL: [RequestCategory; 7] = [
+        RequestCategory::WriteIlp,
+        RequestCategory::QueryLast,
+        RequestCategory::QueryRollup,
+        RequestCategory::QueryRange,
+        RequestCategory::QueryOther,
+        RequestCategory::Admin,
+        RequestCategory::Other,
+    ];
+
+    fn index(&self) -> usize {
+        match self {
+            RequestCategory::WriteIlp => 0,
+            RequestCategory::QueryLast => 1,
+            RequestCategory::QueryRollup => 2,
+            RequestCategory::QueryRange => 3,
+            RequestCategory::QueryOther => 4,
+            RequestCategory::Admin => 5,
+            RequestCategory::Other => 6,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            RequestCategory::WriteIlp => "write_ilp",
+            RequestCategory::QueryLast => "query_last",
+            RequestCategory::QueryRollup => "query_rollup",
+            RequestCategory::QueryRange => "query_range",
+            RequestCategory::QueryOther => "query_other",
+            RequestCategory::Admin => "admin",
+            RequestCategory::Other => "other",
+        }
+    }
+}
+
+/// Cumulative per-route request counters (H10). A request is failed when the
+/// response status is >= 500 or the peer disconnected before the response was
+/// fully written; 4xx (auth failures, rate limiting, bad parameters) count in
+/// the totals only, and rejected lines inside an accepted write batch are not
+/// request failures. Counters accumulate from process start and are never
+/// reset by memory watermarks.
+#[derive(Default)]
+pub(crate) struct RequestCounters {
+    total: [AtomicU64; 7],
+    failed: [AtomicU64; 7],
+}
+
+impl RequestCounters {
+    pub(crate) fn record(&self, category: RequestCategory, failed: bool) {
+        let i = category.index();
+        self.total[i].fetch_add(1, Ordering::Relaxed);
+        if failed {
+            self.failed[i].fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Renders the `requests_total` / `requests_failed_total` objects.
+    pub(crate) fn metrics_json(&self) -> String {
+        let render = |counters: &[AtomicU64; 7]| -> (u64, String) {
+            let mut sum = 0u64;
+            let parts: Vec<String> = RequestCategory::ALL
+                .iter()
+                .map(|c| {
+                    let v = counters[c.index()].load(Ordering::Relaxed);
+                    sum += v;
+                    format!(r#""{}":{v}"#, c.name())
+                })
+                .collect();
+            (sum, parts.join(","))
+        };
+        let (total_sum, total_parts) = render(&self.total);
+        let (failed_sum, failed_parts) = render(&self.failed);
+        format!(
+            r#""requests_total":{{"total":{total_sum},{total_parts}}},"requests_failed_total":{{"total":{failed_sum},{failed_parts}}}"#
+        )
+    }
+}
+
+/// Classifies a parsed request for the H10 counters.
+fn classify_request(req: &HttpRequest) -> RequestCategory {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("POST", "/api/v1/write/ilp") => RequestCategory::WriteIlp,
+        ("POST", "/api/v1/admin/flush")
+        | ("POST", "/api/v1/admin/compact")
+        | ("POST", "/api/v1/admin/verify")
+        | ("POST", "/api/v1/admin/ttl") => RequestCategory::Admin,
+        ("POST", "/api/v1/query") => classify_sql(&req.body),
+        _ => RequestCategory::Other,
+    }
+}
+
+/// Static SQL-shape classification (H10): LAST -> query_last, INTEGRAL and
+/// DELETE -> query_range, rollup aggregates and COUNTER_DELTA -> query_rollup,
+/// everything else -> query_other.
+fn classify_sql(sql: &str) -> RequestCategory {
+    let upper = sql.trim().trim_end_matches(';').trim().to_ascii_uppercase();
+    if upper.starts_with("SELECT LAST(") {
+        RequestCategory::QueryLast
+    } else if upper.starts_with("SELECT INTEGRAL(") || upper.starts_with("DELETE FROM") {
+        RequestCategory::QueryRange
+    } else if [
+        "SELECT AVG(",
+        "SELECT MAX(",
+        "SELECT MIN(",
+        "SELECT SUM(",
+        "SELECT COUNT(",
+        "SELECT COUNTER_DELTA(",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
+    {
+        RequestCategory::QueryRollup
+    } else {
+        RequestCategory::QueryOther
+    }
+}
+
 /// Multi-client concurrent TCP/HTTP server wrapping `RexEngine` + `AuthStore`.
 pub struct RexServer {
     engine: Arc<RexEngine>,
@@ -241,6 +371,7 @@ impl RexServer {
             .map(|limit| Arc::new(TenantRateLimiter::with_window(limit, self.config.rate_limit_window)));
 
         let telemetry = Arc::new(CompactionTelemetry::default());
+        let counters = Arc::new(RequestCounters::default());
 
         let maint_handle = spawn_maintenance_thread(
             Arc::clone(&self.engine),
@@ -264,6 +395,7 @@ impl RexServer {
             let limiter = rate_limiter.clone();
             let run_flag = Arc::clone(&running);
             let telemetry = Arc::clone(&telemetry);
+            let req_counters = Arc::clone(&counters);
 
             let h = thread::Builder::new()
                 .name(format!("rexdb-http-worker-{idx}"))
@@ -288,6 +420,7 @@ impl RexServer {
                         limiter.as_deref(),
                         &run_flag,
                         &telemetry,
+                        &req_counters,
                     );
                     counter.fetch_sub(1, Ordering::AcqRel);
                 })?;
@@ -408,6 +541,7 @@ fn handle_connection(
     rate_limiter: Option<&TenantRateLimiter>,
     running: &AtomicBool,
     telemetry: &CompactionTelemetry,
+    counters: &RequestCounters,
 ) {
     let ka_idle = Duration::from_millis(cfg.io_timeout_ms.min(2_000));
     for req_idx in 0..MAX_KEEP_ALIVE_REQUESTS {
@@ -446,6 +580,7 @@ fn handle_connection(
             rate_limiter,
             keep_alive,
             telemetry,
+            counters,
         );
         if !keep_alive || !write_ok {
             break;
@@ -462,7 +597,11 @@ fn handle_single_request(
     rate_limiter: Option<&TenantRateLimiter>,
     keep_alive: bool,
     telemetry: &CompactionTelemetry,
+    counters: &RequestCounters,
 ) -> bool {
+    // H10: every parsed request is counted in its route category; failure is
+    // recorded per exit below (status >= 500 or response not fully written).
+    let category = classify_request(req);
     if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html" | "/console") {
         let res = if cfg.console_enabled {
             write_http_html_ka(stream, 200, "OK", CONSOLE_HTML, keep_alive)
@@ -475,6 +614,7 @@ fn handle_single_request(
                 keep_alive,
             )
         };
+        counters.record(category, res.is_err());
         return res.is_ok();
     }
 
@@ -488,25 +628,30 @@ fn handle_single_request(
             engine.disk_mode(),
             cfg.console_enabled
         );
-        return write_http_json_ka(stream, 200, "OK", &body, keep_alive).is_ok();
+        let ok = write_http_json_ka(stream, 200, "OK", &body, keep_alive).is_ok();
+        counters.record(category, !ok);
+        return ok;
     }
 
     let session_opt: Option<AuthSession> = if cfg.auth_enabled {
         let Some((user, pass)) = req.basic_auth() else {
-            let _ = write_http_json_ka(
+            let ok = write_http_json_ka(
                 stream,
                 401,
                 "Unauthorized",
                 r#"{"error":"Missing Basic Authorization header"}"#,
                 keep_alive,
-            );
+            )
+            .is_ok();
+            counters.record(category, !ok);
             return false;
         };
         match auth.authenticate(&user, &pass) {
             Ok(s) => Some(s),
             Err(e) => {
                 let msg = format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string()));
-                let _ = write_http_json_ka(stream, 401, "Unauthorized", &msg, keep_alive);
+                let ok = write_http_json_ka(stream, 401, "Unauthorized", &msg, keep_alive).is_ok();
+                counters.record(category, !ok);
                 return false;
             }
         }
@@ -520,7 +665,7 @@ fn handle_single_request(
             .map(|s| s.username.as_str())
             .unwrap_or("anonymous");
         if !limiter.check_and_record(tenant_key) {
-            return write_http_json_ka(
+            let ok = write_http_json_ka(
                 stream,
                 429,
                 "Too Many Requests",
@@ -528,6 +673,8 @@ fn handle_single_request(
                 keep_alive,
             )
             .is_ok();
+            counters.record(category, !ok);
+            return ok;
         }
     }
 
@@ -539,7 +686,9 @@ fn handle_single_request(
         ("POST", "/api/v1/admin/flush") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
             match engine.flush() {
@@ -554,7 +703,9 @@ fn handle_single_request(
         ("POST", "/api/v1/admin/compact") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
             match engine.compact() {
@@ -581,15 +732,19 @@ fn handle_single_request(
         ("GET", "/api/v1/metrics") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
-            (200, "OK", build_metrics_json(engine, telemetry))
+            (200, "OK", build_metrics_json(engine, telemetry, counters))
         }
         ("GET", "/api/v1/schema") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
             (200, "OK", build_schema_json(engine))
@@ -597,7 +752,9 @@ fn handle_single_request(
         ("GET", "/api/v1/files") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
             (200, "OK", build_files_json(engine))
@@ -605,7 +762,9 @@ fn handle_single_request(
         ("POST", "/api/v1/admin/verify") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
             match engine.verify_all_files() {
@@ -648,7 +807,9 @@ fn handle_single_request(
         ("POST", "/api/v1/admin/ttl") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
                 }
             }
             handle_admin_ttl(&req.body, &req.query, engine)
@@ -656,7 +817,10 @@ fn handle_single_request(
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
 
-    write_http_json_ka(stream, status, reason, &json, keep_alive).is_ok()
+    let ok = write_http_json_ka(stream, status, reason, &json, keep_alive).is_ok();
+    // H10: 5xx is a failed request; a dropped connection counts as failed too.
+    counters.record(category, status >= 500 || !ok);
+    ok
 }
 
 /// Applies TTL policy updates from the admin endpoint (H3).
@@ -819,7 +983,11 @@ fn handle_admin_ttl(
     }
 }
 
-fn build_metrics_json(engine: &RexEngine, telemetry: &CompactionTelemetry) -> String {
+fn build_metrics_json(
+    engine: &RexEngine,
+    telemetry: &CompactionTelemetry,
+    counters: &RequestCounters,
+) -> String {
     let pool = engine.memory_pool();
     let wal = engine.wal_stats();
     let (templates, tables, devices) = engine.schema_snapshot();
@@ -829,7 +997,7 @@ fn build_metrics_json(engine: &RexEngine, telemetry: &CompactionTelemetry) -> St
         None => ("null".to_string(), "null".to_string()),
     };
     format!(
-        r#"{{"max_memory_bytes":{},"total_used_bytes":{},"effective_used_bytes":{},"watermark_level":"{:?}","global_allocator_active":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"pools":{{"write_buffer":{{"used":{},"limit":{}}},"meta_index":{{"used":{},"limit":{}}},"query_exec":{{"used":{},"limit":{}}},"compaction":{{"used":{},"limit":{}}}}},"wal":{{"total_batches":{},"total_fsyncs":{},"sync_mode":"{:?}"}},"disk":{{"mode":"{:?}","available_bytes":{},"total_bytes":{}}},"active_files":{},"device_count":{},"table_count":{},"template_count":{},{}"}}"#,
+        r#"{{"max_memory_bytes":{},"total_used_bytes":{},"effective_used_bytes":{},"watermark_level":"{:?}","global_allocator_active":{},"heap_allocated_bytes":{},"heap_peak_bytes":{},"pools":{{"write_buffer":{{"used":{},"limit":{}}},"meta_index":{{"used":{},"limit":{}}},"query_exec":{{"used":{},"limit":{}}},"compaction":{{"used":{},"limit":{}}}}},"wal":{{"total_batches":{},"total_fsyncs":{},"sync_mode":"{:?}"}},"disk":{{"mode":"{:?}","available_bytes":{},"total_bytes":{}}},"active_files":{},"device_count":{},"table_count":{},"template_count":{},{},{}"}}"#,
         pool.max_memory_bytes(),
         pool.total_used_bytes(),
         pool.effective_used_bytes(),
@@ -855,7 +1023,8 @@ fn build_metrics_json(engine: &RexEngine, telemetry: &CompactionTelemetry) -> St
         devices.len(),
         tables.len(),
         templates.len(),
-        telemetry.metrics_json()
+        telemetry.metrics_json(),
+        counters.metrics_json()
     )
 }
 
@@ -1459,5 +1628,67 @@ mod tests {
         assert!(json.contains(r#""compaction_failed_total":1"#), "json={json}");
         assert!(json.contains(r#""compaction_last_status":"ok""#), "json={json}");
         assert!(json.contains(r#""compaction_last_error":"Invalid argument: compaction boom""#), "json={json}");
+    }
+
+    #[test]
+    fn test_h10_request_classification_and_counters() {
+        // SQL-shape classification
+        let cat = |sql: &str| classify_sql(sql);
+        assert_eq!(cat("SELECT LAST(x) FROM root.a"), RequestCategory::QueryLast);
+        assert_eq!(cat(" select last(x) from root.a "), RequestCategory::QueryLast);
+        assert_eq!(
+            cat("SELECT SUM(x) FROM root.a WHERE time >= 1 AND time <= 2 GROUP BY TIME(15m)"),
+            RequestCategory::QueryRollup
+        );
+        assert_eq!(cat("SELECT COUNTER_DELTA(x) FROM root.a WHERE time >= 1 AND time <= 2 GROUP BY TIME(15m)"), RequestCategory::QueryRollup);
+        assert_eq!(cat("SELECT INTEGRAL(x) FROM root.a WHERE time >= 1 AND time <= 2"), RequestCategory::QueryRange);
+        assert_eq!(cat("DELETE FROM root.a WHERE time >= 1 AND time <= 2;"), RequestCategory::QueryRange);
+        assert_eq!(cat("SELECT LAST(x)"), RequestCategory::QueryLast);
+        assert_eq!(cat("SELECT FOO(x) FROM root.a"), RequestCategory::QueryOther);
+        assert_eq!(cat(""), RequestCategory::QueryOther);
+        assert_eq!(
+            classify_request(&HttpRequest {
+                method: "POST".into(),
+                path: "/api/v1/write/ilp".into(),
+                query: HashMap::new(),
+                headers: HashMap::new(),
+                body: String::new(),
+            }),
+            RequestCategory::WriteIlp
+        );
+        assert_eq!(
+            classify_request(&HttpRequest {
+                method: "POST".into(),
+                path: "/api/v1/admin/compact".into(),
+                query: HashMap::new(),
+                headers: HashMap::new(),
+                body: String::new(),
+            }),
+            RequestCategory::Admin
+        );
+        assert_eq!(
+            classify_request(&HttpRequest {
+                method: "GET".into(),
+                path: "/health".into(),
+                query: HashMap::new(),
+                headers: HashMap::new(),
+                body: String::new(),
+            }),
+            RequestCategory::Other
+        );
+
+        // Counter accumulation and JSON shape
+        let counters = RequestCounters::default();
+        counters.record(RequestCategory::WriteIlp, false);
+        counters.record(RequestCategory::WriteIlp, true);
+        counters.record(RequestCategory::Admin, true);
+        counters.record(RequestCategory::Admin, false);
+        counters.record(RequestCategory::Other, false);
+        let json = counters.metrics_json();
+        assert_eq!(
+            json,
+            r#""requests_total":{"total":5,"write_ilp":2,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":2,"other":1},"requests_failed_total":{"total":2,"write_ilp":1,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":1,"other":0}"#,
+            "json={json}"
+        );
     }
 }
