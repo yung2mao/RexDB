@@ -1,0 +1,149 @@
+{
+  "mode": "mixed",
+  "client_mode": "process",
+  "writers": 4,
+  "readers": 4,
+  "client_worker_terminated": 0,
+  "duration_sec": 8.214,
+  "write": {
+    "verified_written_rows": 1564700,
+    "total_points": 9388200,
+    "throughput_pts_per_sec": 1142947.2,
+    "errors": 0,
+    "rejected_items": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 15647,
+      "avg_ms": 1.705,
+      "p50_ms": 1.697,
+      "p95_ms": 2.472,
+      "p99_ms": 2.841,
+      "max_ms": 6.569
+    },
+    "frontier_ts_ms": 1765853810000,
+    "data_time_rate_x": 4797.89
+  },
+  "read": {
+    "qps": 11063.8,
+    "errors": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 90878,
+      "avg_ms": 0.344,
+      "p50_ms": 0.208,
+      "p95_ms": 0.87,
+      "p99_ms": 1.127,
+      "max_ms": 10.62
+    },
+    "query_window": {
+      "mode": "sliding",
+      "span_ms": 86400000,
+      "end_ts_first": 1765814410000,
+      "end_ts_last": 1765853810000,
+      "end_ts_max": 1765853810000
+    },
+    "last": {
+      "count": 45439,
+      "qps": 5531.9,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 45439,
+        "avg_ms": 0.154,
+        "p50_ms": 0.145,
+        "p95_ms": 0.227,
+        "p99_ms": 0.366,
+        "max_ms": 1.844
+      }
+    },
+    "agg": {
+      "count": 45439,
+      "qps": 5531.9,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 45439,
+        "avg_ms": 0.534,
+        "p50_ms": 0.498,
+        "p95_ms": 0.982,
+        "p99_ms": 1.219,
+        "max_ms": 10.62
+      }
+    }
+  },
+  "failures": [],
+  "failures_total": 0,
+  "failures_truncated": false,
+  "metrics_after": {
+    "max_memory_bytes": 268435456,
+    "total_used_bytes": 20614880,
+    "effective_used_bytes": 22110187,
+    "watermark_level": "Normal",
+    "global_allocator_active": true,
+    "heap_allocated_bytes": 22110187,
+    "heap_peak_bytes": 41220375,
+    "pools": {
+      "write_buffer": {
+        "used": 18588000,
+        "limit": 107374182
+      },
+      "meta_index": {
+        "used": 2026880,
+        "limit": 53687091
+      },
+      "query_exec": {
+        "used": 0,
+        "limit": 80530636
+      },
+      "compaction": {
+        "used": 0,
+        "limit": 26843545
+      }
+    },
+    "wal": {
+      "total_batches": 17217,
+      "total_fsyncs": 16450,
+      "sync_mode": "Sync"
+    },
+    "disk": {
+      "mode": "Normal",
+      "available_bytes": 16748470272,
+      "total_bytes": 16782639104
+    },
+    "active_files": 12,
+    "device_count": 110,
+    "table_count": 0,
+    "template_count": 110
+  },
+  "files_target": 400,
+  "stop_reason": "deadline",
+  "active_files_at_stop": null
+}
