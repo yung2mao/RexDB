@@ -1253,8 +1253,28 @@ fn query_result_to_json(res: &QueryResult) -> String {
             let items: Vec<String> = pts
                 .iter()
                 .map(|p| {
+                    // H7: sum/first/last/first_ts/last_ts mirror the
+                    // rexdb-query values; buckets without data points
+                    // (gap-filled) report them as null.
+                    let (sum, first, last, first_ts, last_ts) = if p.count == 0 {
+                        (
+                            "null".to_string(),
+                            "null".to_string(),
+                            "null".to_string(),
+                            "null".to_string(),
+                            "null".to_string(),
+                        )
+                    } else {
+                        (
+                            p.sum.to_string(),
+                            p.first.to_string(),
+                            p.last.to_string(),
+                            p.first_ts.to_string(),
+                            p.last_ts.to_string(),
+                        )
+                    };
                     format!(
-                        r#"{{"bucket_ts":{},"count":{},"min":{},"max":{},"avg":{},"is_filled":{}}}"#,
+                        r#"{{"bucket_ts":{},"count":{},"min":{},"max":{},"avg":{},"is_filled":{},"sum":{sum},"first":{first},"last":{last},"first_ts":{first_ts},"last_ts":{last_ts}}}"#,
                         p.bucket_ts, p.count, p.min, p.max, p.avg, p.is_filled
                     )
                 })

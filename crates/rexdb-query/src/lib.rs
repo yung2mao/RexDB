@@ -25,6 +25,10 @@ pub struct CurvePoint {
     pub avg: f64,
     pub first: f64,
     pub last: f64,
+    /// Timestamp of the first raw point in the bucket (meaningful when `count > 0`).
+    pub first_ts: Timestamp,
+    /// Timestamp of the last raw point in the bucket (meaningful when `count > 0`).
+    pub last_ts: Timestamp,
     pub is_filled: bool,
 }
 
@@ -39,6 +43,8 @@ impl CurvePoint {
             avg: b.avg(),
             first: b.first_v,
             last: b.last_v,
+            first_ts: b.first_ts,
+            last_ts: b.last_ts,
             is_filled: false,
         }
     }
@@ -53,6 +59,8 @@ impl CurvePoint {
             avg: val,
             first: val,
             last: val,
+            first_ts: bucket_ts,
+            last_ts: bucket_ts,
             is_filled: true,
         }
     }

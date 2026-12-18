@@ -671,6 +671,76 @@ mod tests {
     }
 
     #[test]
+    fn test_h7_curve_json_exposes_sum_first_last_and_timestamps() {
+        let dir = std::env::temp_dir().join("rexdb_h7_curve_json");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let base: i64 = 1_765_814_400_000;
+        let b15 = 900_000i64;
+        // Bucket 0: two points (10, 30) -> sum=40 first=10 last=30.
+        // Bucket 1 left empty, then filled via FILL(LINEAR) -> new fields null.
+        let ilp = format!(
+            "root.h7.dev power_kw=10.0 {}\nroot.h7.dev power_kw=30.0 {}\n",
+            base + 5_000,
+            base + 2 * b15 + 5_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/write/ilp", None, &ilp);
+        assert_eq!(code, 200, "body={body}");
+
+        // SUM over the range with linear fill: middle bucket is gap-filled.
+        let sql = format!(
+            "SELECT SUM(power_kw) FROM root.h7.dev WHERE time >= {} AND time <= {} GROUP BY TIME(15m) FILL(LINEAR)",
+            base,
+            base + 2 * b15 + 10_000
+        );
+        let (code, body) = send_http(addr, "POST", "/api/v1/query", None, &sql);
+        assert_eq!(code, 200, "body={body}");
+
+        // Real bucket carries the full aggregate set.
+        let real_bucket = format!(
+            r#"{{"bucket_ts":{},"count":1,"min":10,"max":10,"avg":10,"is_filled":false,"sum":10,"first":10,"last":10,"first_ts":{},"last_ts":{}}}"#,
+            base,
+            base + 5_000,
+            base + 5_000
+        );
+        assert!(
+            body.contains(&real_bucket),
+            "real bucket JSON mismatch:\n{body}\nexpected to contain:\n{real_bucket}"
+        );
+
+        // Gap-filled buckets have no data points: new fields must be null.
+        assert!(body.contains(r#""sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null"#), "body={body}");
+
+        // Existing LAST responses are untouched.
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            "SELECT LAST(power_kw) FROM root.h7.dev",
+        );
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains(r#"{"type":"last","timestamp":"#), "body={body}");
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_h5_acl_target_not_truncated_at_backtick_whitespace() {
         let dir = std::env::temp_dir().join("rexdb_h5_acl_backtick");
         let _ = fs::remove_dir_all(&dir);
