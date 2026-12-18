@@ -94,6 +94,8 @@ curl -s -X POST 127.0.0.1:6655/api/v1/query \
 
 > 说明：`/api/v1/query` 还支持 `SELECT COUNTER_DELTA(col) FROM <dev> WHERE ... GROUP BY TIME(15m)`（返回 `{"type":"counter_deltas","points":[{"bucket_ts":...,"delta":...,"reset_detected":false}]}`）与 `DELETE FROM <dev> WHERE time >= T1 AND time <= T2`（需 `delete` 或 `admin` 权限，返回 `{"type":"deleted"}`）。
 
+> 查询语义边界（实测确认）：`SELECT LAST(col)` 会忽略 `WHERE` 子句，恒返回该序列的最新一个数据点——需要按时间范围取数请改用 `GROUP BY TIME(...)` 曲线查询；`GROUP BY TIME(...)` 当前仅支持 `1m`、`5m`、`15m`、`1h` 四种窗口。
+
 ### 5. 常用运维接口与离线校验
 
 ```bash
@@ -232,6 +234,8 @@ curl -s 127.0.0.1:6655/health
 ```
 
 > 资源与停机说明：`deploy/rexdb.service` 默认配置 `LimitNOFILE=65536`、`MemoryHigh=320M`、`MemoryMax=384M`（与 `max_memory_mb = 256` 配套，确保引擎内部三档背压先于 cgroup OOM 触发；若调大 `max_memory_mb` 请同步提高 `MemoryHigh`/`MemoryMax`）。服务单元使用 `KillSignal=SIGTERM` 停止进程；`rexdb-server`（Linux/Unix）已注册 `SIGTERM`/`SIGINT` 优雅停机：收到信号即关闭监听并排空在途请求，排空完毕或宽限期（8 秒）结束、或宽限期内再次收到信号时结束停机流程，完成刷盘/关闭序列后以退出码 `0` 退出（服务单元 `TimeoutStopSec=30s` 大于宽限期，正常停机不会触发强杀）；极端情况下未刷盘写入仍依靠 GroupCommit WAL 在下次启动时自动恢复。
+
+> systemd 版本兼容性：单元中的 `MemoryHigh`/`MemoryMax` 需要 systemd ≥ 231，`ReadWritePaths` 与 `ProtectSystem=strict`/`ProtectKernel*` 等加固指令建议 systemd ≥ 240。在更低版本（如 CentOS 7 的 systemd 219）上，`systemd-analyze verify` 会输出 `Unknown lvalue` 提示且上述指令被忽略，但不影响服务正常运行与 `SIGTERM` 优雅停机。
 
 ## 基准测试参考
 

@@ -35,6 +35,11 @@ KillSignal=SIGTERM
 TimeoutStopSec=30s
 
 # Resource limits (adjust MemoryHigh/MemoryMax together with max_memory_mb in rexdb.conf)
+# NOTE: MemoryHigh/MemoryMax require systemd >= 231; ReadWritePaths together with
+# ProtectSystem/ProtectKernel* hardening is recommended on systemd >= 240.
+# On older systemd (e.g. CentOS 7, systemd 219), `systemd-analyze verify` reports
+# "Unknown lvalue" warnings and these directives are ignored; normal operation and
+# graceful SIGTERM shutdown are not affected.
 LimitNOFILE=65536
 MemoryHigh=320M
 MemoryMax=384M
