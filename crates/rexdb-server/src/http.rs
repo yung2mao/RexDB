@@ -18,6 +18,15 @@ impl HttpRequest {
         self.headers.get(&key.to_ascii_lowercase()).map(|s| s.as_str())
     }
 
+    /// Returns `true` when the client requests or allows HTTP/1.1 Keep-Alive.
+    pub fn wants_keep_alive(&self) -> bool {
+        match self.header("connection") {
+            Some(v) if v.eq_ignore_ascii_case("close") => false,
+            Some(v) if v.eq_ignore_ascii_case("keep-alive") => true,
+            _ => true, // HTTP/1.1 default
+        }
+    }
+
     pub fn query_param(&self, key: &str) -> Option<&str> {
         self.query.get(key).map(|s| s.as_str())
     }
@@ -39,13 +48,56 @@ impl HttpRequest {
     }
 }
 
+const MAX_HEADER_LINE_BYTES: usize = 8 * 1024;
+const MAX_TOTAL_HEADERS_BYTES: usize = 64 * 1024;
+const MAX_HEADER_COUNT: usize = 128;
+const MAX_BODY_BYTES: usize = 16 * 1024 * 1024;
+
+/// Reads a single `\n`-terminated line up to `max_bytes`, preventing unbounded memory growth
+/// on malicious or malformed clients that send gigabytes without a newline (F1).
+fn read_line_bounded<R: BufRead>(reader: &mut R, max_bytes: usize) -> Result<Option<String>> {
+    let mut buf = Vec::new();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            if buf.is_empty() {
+                return Ok(None);
+            }
+            break;
+        }
+        if let Some(pos) = available.iter().position(|&b| b == b'\n') {
+            let take = pos + 1;
+            if buf.len() + take > max_bytes {
+                return Err(RexError::InvalidArgument(format!(
+                    "HTTP header line exceeds {max_bytes} byte limit"
+                )));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            break;
+        } else {
+            let take = available.len();
+            if buf.len() + take > max_bytes {
+                return Err(RexError::InvalidArgument(format!(
+                    "HTTP header line exceeds {max_bytes} byte limit"
+                )));
+            }
+            buf.extend_from_slice(available);
+            reader.consume(take);
+        }
+    }
+    let s = String::from_utf8(buf)
+        .map_err(|e| RexError::InvalidFormat(format!("HTTP header is not valid UTF-8: {e}")))?;
+    Ok(Some(s))
+}
+
 pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
     let mut reader = BufReader::new(stream);
-    let mut req_line = String::new();
-    let n = reader.read_line(&mut req_line)?;
-    if n == 0 {
+    let Some(req_line) = read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES)? else {
         return Ok(None);
-    }
+    };
+    let mut total_header_bytes = req_line.len();
+
     let parts: Vec<&str> = req_line.trim().split_whitespace().collect();
     if parts.len() < 2 {
         return Err(RexError::InvalidFormat("Malformed HTTP request line".into()));
@@ -70,24 +122,40 @@ pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> 
 
     let mut headers = HashMap::new();
     let mut content_len = 0usize;
+    let mut header_count = 0usize;
     loop {
-        let mut line = String::new();
-        let read_n = reader.read_line(&mut line)?;
-        if read_n == 0 || line == "\r\n" || line == "\n" {
+        let Some(line) = read_line_bounded(&mut reader, MAX_HEADER_LINE_BYTES)? else {
             break;
+        };
+        total_header_bytes = total_header_bytes.saturating_add(line.len());
+        if total_header_bytes > MAX_TOTAL_HEADERS_BYTES {
+            return Err(RexError::InvalidArgument(format!(
+                "HTTP headers exceed {MAX_TOTAL_HEADERS_BYTES} byte limit"
+            )));
+        }
+        if line == "\r\n" || line == "\n" {
+            break;
+        }
+        header_count += 1;
+        if header_count > MAX_HEADER_COUNT {
+            return Err(RexError::InvalidArgument(format!(
+                "HTTP header count exceeds {MAX_HEADER_COUNT} limit"
+            )));
         }
         if let Some((k, v)) = line.split_once(':') {
             let kl = k.trim().to_ascii_lowercase();
             let val = v.trim().to_string();
             if kl == "content-length" {
-                content_len = val.parse::<usize>().unwrap_or(0);
+                content_len = val.parse::<usize>().map_err(|_| {
+                    RexError::InvalidArgument(format!("Invalid Content-Length header: '{val}'"))
+                })?;
             }
             headers.insert(kl, val);
         }
     }
 
     // Cap single HTTP body at 16MB to protect edge memory budget
-    if content_len > 16 * 1024 * 1024 {
+    if content_len > MAX_BODY_BYTES {
         return Err(RexError::InvalidArgument("HTTP payload exceeds 16MB limit".into()));
     }
 
@@ -107,16 +175,45 @@ pub fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> 
     }))
 }
 
+pub fn write_http_json_ka(
+    stream: &mut TcpStream,
+    status_code: u16,
+    reason: &str,
+    json_body: &str,
+    keep_alive: bool,
+) -> Result<()> {
+    let conn = if keep_alive { "keep-alive" } else { "close" };
+    let resp = format!(
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n{}",
+        json_body.len(),
+        json_body
+    );
+    stream.write_all(resp.as_bytes())?;
+    stream.flush()?;
+    Ok(())
+}
+
 pub fn write_http_json(
     stream: &mut TcpStream,
     status_code: u16,
     reason: &str,
     json_body: &str,
 ) -> Result<()> {
+    write_http_json_ka(stream, status_code, reason, json_body, false)
+}
+
+pub fn write_http_html_ka(
+    stream: &mut TcpStream,
+    status_code: u16,
+    reason: &str,
+    html_body: &str,
+    keep_alive: bool,
+) -> Result<()> {
+    let conn = if keep_alive { "keep-alive" } else { "close" };
     let resp = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        json_body.len(),
-        json_body
+        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: {conn}\r\n\r\n{}",
+        html_body.len(),
+        html_body
     );
     stream.write_all(resp.as_bytes())?;
     stream.flush()?;
@@ -129,14 +226,7 @@ pub fn write_http_html(
     reason: &str,
     html_body: &str,
 ) -> Result<()> {
-    let resp = format!(
-        "HTTP/1.1 {status_code} {reason}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
-        html_body.len(),
-        html_body
-    );
-    stream.write_all(resp.as_bytes())?;
-    stream.flush()?;
-    Ok(())
+    write_http_html_ka(stream, status_code, reason, html_body, false)
 }
 
 pub fn json_escape(s: &str) -> String {

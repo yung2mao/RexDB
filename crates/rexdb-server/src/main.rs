@@ -224,7 +224,7 @@ fn main() {
         .unwrap_or_else(|| PathBuf::from("./rexdb_data"));
     let mut bind_addr = file_cfg
         .bind
-        .unwrap_or_else(|| "127.0.0.1:6667".to_string());
+        .unwrap_or_else(|| "127.0.0.1:6655".to_string());
     let mut max_memory_mb: usize = file_cfg.max_memory_mb.unwrap_or(256);
     let mut auth_enabled = file_cfg.auth.unwrap_or(false);
     let mut console_enabled = file_cfg.console.or(env_console).unwrap_or(false);

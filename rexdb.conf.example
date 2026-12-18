@@ -3,7 +3,7 @@
 # Precedence: CLI flags > config file > environment variables > built-in defaults
 
 data_dir = ./rexdb_data
-bind = 127.0.0.1:6667
+bind = 127.0.0.1:6655
 max_memory_mb = 256
 
 # Security & Rate Limiting

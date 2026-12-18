@@ -307,7 +307,36 @@ mod tests {
     }
 
     #[test]
+    fn test_tenant_rate_limiter_deterministic_windows() {
+        use crate::server::TenantRateLimiter;
+        use std::time::{Duration, Instant};
+
+        let limiter = TenantRateLimiter::with_window(2, Duration::from_secs(1));
+        let t0 = Instant::now();
+
+        // Alice consumes 2/2 quota inside the initial 1s window
+        assert!(limiter.check_and_record_at("alice", t0));
+        assert!(limiter.check_and_record_at("alice", t0 + Duration::from_millis(100)));
+        // 3rd request within window is rejected, including right before boundary (999ms)
+        assert!(!limiter.check_and_record_at("alice", t0 + Duration::from_millis(200)));
+        assert!(!limiter.check_and_record_at("alice", t0 + Duration::from_millis(999)));
+
+        // Bob has an independent quota inside the same window
+        assert!(limiter.check_and_record_at("bob", t0 + Duration::from_millis(200)));
+        assert!(limiter.check_and_record_at("bob", t0 + Duration::from_millis(300)));
+        assert!(!limiter.check_and_record_at("bob", t0 + Duration::from_millis(400)));
+
+        // Once the window elapses (>= 1000ms), Alice's quota resets cleanly
+        let t1 = t0 + Duration::from_secs(1);
+        assert!(limiter.check_and_record_at("alice", t1));
+        assert!(limiter.check_and_record_at("alice", t1 + Duration::from_millis(50)));
+        assert!(!limiter.check_and_record_at("alice", t1 + Duration::from_millis(100)));
+    }
+
+    #[test]
     fn test_m4_server_tenant_rate_limiting() {
+        use std::time::Duration;
+
         let dir = std::env::temp_dir().join("rexdb_m4_server_ratelimit");
         let _ = fs::remove_dir_all(&dir);
 
@@ -327,6 +356,10 @@ mod tests {
         auth.create_user("bob", "passB").unwrap();
         auth.grant_role("bob", "rw").unwrap();
 
+        // Pre-warm PBKDF2-HMAC-SHA256 verification cache so cold auth never skews window timing on slow VMs.
+        auth.authenticate("alice", "passA").unwrap();
+        auth.authenticate("bob", "passB").unwrap();
+
         let handle = RexServer::new(
             Arc::clone(&engine),
             auth,
@@ -334,6 +367,7 @@ mod tests {
                 bind_addr: "127.0.0.1:0".into(),
                 auth_enabled: true,
                 max_requests_per_sec_per_tenant: Some(2),
+                rate_limit_window: Duration::from_secs(10),
                 ..Default::default()
             },
         )
@@ -612,7 +646,7 @@ mod tests {
         let raw = r#"
             # Comment line
             data_dir = "/var/lib/rexdb"
-            bind = 0.0.0.0:6667
+            bind = 0.0.0.0:6655
             max_memory_mb = 128
             auth = true
             console = false
@@ -622,7 +656,7 @@ mod tests {
             global_ttl_ms = 86400000
         "#;
         let cfg = parse_config_str(raw).unwrap();
-        assert_eq!(cfg.bind.as_deref(), Some("0.0.0.0:6667"));
+        assert_eq!(cfg.bind.as_deref(), Some("0.0.0.0:6655"));
         assert_eq!(cfg.max_memory_mb, Some(128));
         assert_eq!(cfg.auth, Some(true));
         assert_eq!(cfg.console, Some(false));

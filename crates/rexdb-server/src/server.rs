@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -11,10 +12,14 @@ use rexdb_query::{QueryEngine, QueryResult};
 use rexdb_schema::{AuthSession, AuthStore, Privilege};
 use rexdb_storage::RexEngine;
 
-use crate::http::{json_escape, read_http_request, write_http_html, write_http_json, HttpRequest};
+use crate::http::{
+    json_escape, read_http_request, write_http_html_ka, write_http_json, write_http_json_ka,
+    HttpRequest,
+};
 use crate::ilp::{parse_ilp_batch_lenient, IlpLine, IlpValue};
 
 const CONSOLE_HTML: &str = include_str!("console.html");
+const MAX_KEEP_ALIVE_REQUESTS: usize = 1000;
 
 #[derive(Debug, Clone)]
 pub struct ServerConfig {
@@ -22,8 +27,10 @@ pub struct ServerConfig {
     pub max_connections: usize,
     pub auth_enabled: bool,
     pub io_timeout_ms: u64,
-    /// Optional per-tenant (authenticated user or `"anonymous"`) request rate limit per second.
+    /// Optional per-tenant (authenticated user or `"anonymous"`) request rate limit per window.
     pub max_requests_per_sec_per_tenant: Option<u32>,
+    /// Sliding/fixed window duration for per-tenant rate limiting (default: 1 second).
+    pub rate_limit_window: Duration,
     /// Enables the built-in zero-dependency Web Console at `GET /` (disabled by default).
     pub console_enabled: bool,
     /// Optional background periodic Compaction interval in seconds (`None` disables).
@@ -35,11 +42,12 @@ pub struct ServerConfig {
 impl Default for ServerConfig {
     fn default() -> Self {
         Self {
-            bind_addr: "127.0.0.1:6667".into(),
+            bind_addr: "127.0.0.1:6655".into(),
             max_connections: 128,
             auth_enabled: false,
             io_timeout_ms: 10_000,
             max_requests_per_sec_per_tenant: None,
+            rate_limit_window: Duration::from_secs(1),
             console_enabled: false,
             compact_interval_secs: None,
             ttl_reclaim_interval_secs: None,
@@ -47,28 +55,33 @@ impl Default for ServerConfig {
     }
 }
 
-struct TenantRateLimiter {
-    limit_per_sec: u32,
+pub(crate) struct TenantRateLimiter {
+    limit_per_window: u32,
+    window: Duration,
     windows: Mutex<HashMap<String, (Instant, u32)>>,
 }
 
 impl TenantRateLimiter {
-    fn new(limit_per_sec: u32) -> Self {
+    pub(crate) fn with_window(limit_per_window: u32, window: Duration) -> Self {
         Self {
-            limit_per_sec,
+            limit_per_window,
+            window: window.max(Duration::from_millis(1)),
             windows: Mutex::new(HashMap::new()),
         }
     }
 
-    fn check_and_record(&self, tenant: &str) -> bool {
+    pub(crate) fn check_and_record(&self, tenant: &str) -> bool {
+        self.check_and_record_at(tenant, Instant::now())
+    }
+
+    pub(crate) fn check_and_record_at(&self, tenant: &str, now: Instant) -> bool {
         let mut map = self.windows.lock().unwrap();
-        let now = Instant::now();
         let entry = map.entry(tenant.to_string()).or_insert((now, 0));
-        if now.duration_since(entry.0) >= Duration::from_secs(1) {
+        if now.saturating_duration_since(entry.0) >= self.window {
             entry.0 = now;
             entry.1 = 1;
             true
-        } else if entry.1 < self.limit_per_sec {
+        } else if entry.1 < self.limit_per_window {
             entry.1 += 1;
             true
         } else {
@@ -89,6 +102,7 @@ pub struct ServerHandle {
     running: Arc<AtomicBool>,
     join_handle: Option<JoinHandle<()>>,
     maint_handle: Option<JoinHandle<()>>,
+    worker_handles: Vec<JoinHandle<()>>,
 }
 
 impl ServerHandle {
@@ -102,6 +116,9 @@ impl ServerHandle {
         if let Some(h) = self.join_handle.take() {
             let _ = h.join();
         }
+        for w in self.worker_handles.drain(..) {
+            let _ = w.join();
+        }
         if let Some(m) = self.maint_handle.take() {
             let _ = m.join();
         }
@@ -110,11 +127,17 @@ impl ServerHandle {
 
 impl Drop for ServerHandle {
     fn drop(&mut self) {
-        if self.join_handle.is_some() || self.maint_handle.is_some() {
+        if self.join_handle.is_some()
+            || self.maint_handle.is_some()
+            || !self.worker_handles.is_empty()
+        {
             self.running.store(false, Ordering::SeqCst);
             let _ = TcpStream::connect(self.addr);
             if let Some(h) = self.join_handle.take() {
                 let _ = h.join();
+            }
+            for w in self.worker_handles.drain(..) {
+                let _ = w.join();
             }
             if let Some(m) = self.maint_handle.take() {
                 let _ = m.join();
@@ -132,8 +155,8 @@ impl RexServer {
         }
     }
 
-    /// Binds the TCP listener and starts the concurrent accept loop (plus optional background
-    /// Compaction/TTL maintenance scheduler) in background threads.
+    /// Binds the TCP listener and starts the concurrent accept loop backed by a bounded
+    /// fixed-size worker thread pool + HTTP/1.1 Keep-Alive (plus optional background maintenance).
     pub fn spawn(self) -> Result<ServerHandle> {
         let listener = TcpListener::bind(&self.config.bind_addr)?;
         let addr = listener.local_addr()?;
@@ -142,7 +165,7 @@ impl RexServer {
         let rate_limiter = self
             .config
             .max_requests_per_sec_per_tenant
-            .map(|limit| Arc::new(TenantRateLimiter::new(limit)));
+            .map(|limit| Arc::new(TenantRateLimiter::with_window(limit, self.config.rate_limit_window)));
 
         let maint_handle = spawn_maintenance_thread(
             Arc::clone(&self.engine),
@@ -151,9 +174,49 @@ impl RexServer {
             self.config.ttl_reclaim_interval_secs,
         );
 
+        let worker_count = self.config.max_connections.clamp(4, 64);
+        let (conn_tx, conn_rx) = mpsc::sync_channel::<TcpStream>(self.config.max_connections.max(16));
+        let shared_rx = Arc::new(Mutex::new(conn_rx));
+
+        let mut worker_handles = Vec::with_capacity(worker_count);
+        for idx in 0..worker_count {
+            let rx = Arc::clone(&shared_rx);
+            let eng = Arc::clone(&self.engine);
+            let auth_ref = Arc::clone(&self.auth);
+            let c = self.config.clone();
+            let counter = Arc::clone(&active_conns);
+            let limiter = rate_limiter.clone();
+            let run_flag = Arc::clone(&running);
+
+            let h = thread::Builder::new()
+                .name(format!("rexdb-http-worker-{idx}"))
+                .spawn(move || loop {
+                    let stream_opt = {
+                        let guard = rx.lock().unwrap();
+                        guard.recv().ok()
+                    };
+                    let Some(mut stream) = stream_opt else {
+                        break;
+                    };
+                    let first_byte_timeout = Duration::from_millis(c.io_timeout_ms.min(2_000));
+                    let io_timeout = Duration::from_millis(c.io_timeout_ms);
+                    let _ = stream.set_nodelay(true);
+                    let _ = stream.set_read_timeout(Some(first_byte_timeout));
+                    let _ = stream.set_write_timeout(Some(io_timeout));
+                    handle_connection(
+                        &mut stream,
+                        &eng,
+                        &auth_ref,
+                        &c,
+                        limiter.as_deref(),
+                        &run_flag,
+                    );
+                    counter.fetch_sub(1, Ordering::AcqRel);
+                })?;
+            worker_handles.push(h);
+        }
+
         let run_flag = Arc::clone(&running);
-        let engine = Arc::clone(&self.engine);
-        let auth = Arc::clone(&self.auth);
         let cfg = self.config.clone();
 
         let join_handle = thread::spawn(move || {
@@ -180,20 +243,21 @@ impl RexServer {
                     continue;
                 }
 
-                let eng = Arc::clone(&engine);
-                let auth_ref = Arc::clone(&auth);
-                let c = cfg.clone();
-                let counter = Arc::clone(&active_conns);
-                let limiter = rate_limiter.clone();
-
-                thread::spawn(move || {
-                    let timeout = Duration::from_millis(c.io_timeout_ms);
-                    let _ = stream.set_read_timeout(Some(timeout));
-                    let _ = stream.set_write_timeout(Some(timeout));
-                    handle_connection(&mut stream, &eng, &auth_ref, &c, limiter.as_deref());
-                    counter.fetch_sub(1, Ordering::AcqRel);
-                });
+                if let Err(e) = conn_tx.try_send(stream) {
+                    active_conns.fetch_sub(1, Ordering::AcqRel);
+                    let mut s = match e {
+                        mpsc::TrySendError::Full(s) | mpsc::TrySendError::Disconnected(s) => s,
+                    };
+                    let _ = write_http_json(
+                        &mut s,
+                        503,
+                        "Service Unavailable",
+                        r#"{"error":"server busy"}"#,
+                    );
+                }
             }
+            // Dropping `conn_tx` signals all worker threads to exit cleanly
+            drop(conn_tx);
         });
 
         Ok(ServerHandle {
@@ -201,6 +265,7 @@ impl RexServer {
             running,
             join_handle: Some(join_handle),
             maint_handle,
+            worker_handles,
         })
     }
 }
@@ -254,29 +319,65 @@ fn handle_connection(
     auth: &AuthStore,
     cfg: &ServerConfig,
     rate_limiter: Option<&TenantRateLimiter>,
+    running: &AtomicBool,
 ) {
-    let req = match read_http_request(stream) {
-        Ok(Some(r)) => r,
-        Ok(None) => return,
-        Err(e) => {
-            let msg = format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string()));
-            let _ = write_http_json(stream, 400, "Bad Request", &msg);
-            return;
+    let ka_idle = Duration::from_millis(cfg.io_timeout_ms.min(2_000));
+    for req_idx in 0..MAX_KEEP_ALIVE_REQUESTS {
+        if !running.load(Ordering::SeqCst) {
+            break;
         }
-    };
+        if req_idx > 0 {
+            let _ = stream.set_read_timeout(Some(ka_idle));
+        }
+        let req = match read_http_request(stream) {
+            Ok(Some(r)) => r,
+            Ok(None) => break,
+            Err(e) => {
+                // Idle keep-alive timeout after servicing at least one request: close quietly
+                if req_idx > 0 {
+                    break;
+                }
+                let err_str = e.to_string();
+                let msg = format!(r#"{{"error":"{}"}}"#, json_escape(&err_str));
+                if err_str.contains("HTTP header") && err_str.contains("exceed") {
+                    let _ = write_http_json(stream, 431, "Request Header Fields Too Large", &msg);
+                } else {
+                    let _ = write_http_json(stream, 400, "Bad Request", &msg);
+                }
+                break;
+            }
+        };
 
+        let keep_alive = req.wants_keep_alive() && (req_idx + 1 < MAX_KEEP_ALIVE_REQUESTS);
+        let write_ok = handle_single_request(stream, &req, engine, auth, cfg, rate_limiter, keep_alive);
+        if !keep_alive || !write_ok {
+            break;
+        }
+    }
+}
+
+fn handle_single_request(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    engine: &RexEngine,
+    auth: &AuthStore,
+    cfg: &ServerConfig,
+    rate_limiter: Option<&TenantRateLimiter>,
+    keep_alive: bool,
+) -> bool {
     if req.method == "GET" && matches!(req.path.as_str(), "/" | "/index.html" | "/console") {
-        if cfg.console_enabled {
-            let _ = write_http_html(stream, 200, "OK", CONSOLE_HTML);
+        let res = if cfg.console_enabled {
+            write_http_html_ka(stream, 200, "OK", CONSOLE_HTML, keep_alive)
         } else {
-            let _ = write_http_json(
+            write_http_json_ka(
                 stream,
                 404,
                 "Not Found",
                 r#"{"error":"Web console is disabled (enable with --console)"}"#,
-            );
-        }
-        return;
+                keep_alive,
+            )
+        };
+        return res.is_ok();
     }
 
     if req.method == "GET" && req.path == "/health" {
@@ -289,26 +390,26 @@ fn handle_connection(
             engine.disk_mode(),
             cfg.console_enabled
         );
-        let _ = write_http_json(stream, 200, "OK", &body);
-        return;
+        return write_http_json_ka(stream, 200, "OK", &body, keep_alive).is_ok();
     }
 
     let session_opt: Option<AuthSession> = if cfg.auth_enabled {
         let Some((user, pass)) = req.basic_auth() else {
-            let _ = write_http_json(
+            let _ = write_http_json_ka(
                 stream,
                 401,
                 "Unauthorized",
                 r#"{"error":"Missing Basic Authorization header"}"#,
+                keep_alive,
             );
-            return;
+            return false;
         };
         match auth.authenticate(&user, &pass) {
             Ok(s) => Some(s),
             Err(e) => {
                 let msg = format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string()));
-                let _ = write_http_json(stream, 401, "Unauthorized", &msg);
-                return;
+                let _ = write_http_json_ka(stream, 401, "Unauthorized", &msg, keep_alive);
+                return false;
             }
         }
     } else {
@@ -321,25 +422,26 @@ fn handle_connection(
             .map(|s| s.username.as_str())
             .unwrap_or("anonymous");
         if !limiter.check_and_record(tenant_key) {
-            let _ = write_http_json(
+            return write_http_json_ka(
                 stream,
                 429,
                 "Too Many Requests",
-                r#"{"error":"Tenant rate limit exceeded"}"#, 
-            );
-            return;
+                r#"{"error":"Tenant rate limit exceeded"}"#,
+                keep_alive,
+            )
+            .is_ok();
         }
     }
 
     let (status, reason, json) = match (req.method.as_str(), req.path.as_str()) {
         ("POST", "/api/v1/write/ilp") => {
-            handle_ilp_write(&req, engine, auth, session_opt.as_ref())
+            handle_ilp_write(req, engine, auth, session_opt.as_ref())
         }
-        ("POST", "/api/v1/query") => handle_sql_query(&req, engine, auth, session_opt.as_ref()),
+        ("POST", "/api/v1/query") => handle_sql_query(req, engine, auth, session_opt.as_ref()),
         ("POST", "/api/v1/admin/flush") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             match engine.flush() {
@@ -354,7 +456,7 @@ fn handle_connection(
         ("POST", "/api/v1/admin/compact") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             match engine.compact() {
@@ -381,7 +483,7 @@ fn handle_connection(
         ("GET", "/api/v1/metrics") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             (200, "OK", build_metrics_json(engine))
@@ -389,7 +491,7 @@ fn handle_connection(
         ("GET", "/api/v1/schema") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             (200, "OK", build_schema_json(engine))
@@ -397,7 +499,7 @@ fn handle_connection(
         ("GET", "/api/v1/files") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             (200, "OK", build_files_json(engine))
@@ -405,7 +507,7 @@ fn handle_connection(
         ("POST", "/api/v1/admin/verify") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             match engine.verify_all_files() {
@@ -448,7 +550,7 @@ fn handle_connection(
         ("POST", "/api/v1/admin/ttl") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
-                    return send_err(stream, 403, "Forbidden", &e.to_string());
+                    return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
             handle_admin_ttl(&req.body, engine)
@@ -456,7 +558,7 @@ fn handle_connection(
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
 
-    let _ = write_http_json(stream, status, reason, &json);
+    write_http_json_ka(stream, status, reason, &json, keep_alive).is_ok()
 }
 
 fn handle_admin_ttl(body: &str, engine: &RexEngine) -> (u16, &'static str, String) {
@@ -708,9 +810,15 @@ fn build_files_json(engine: &RexEngine) -> String {
     format!(r#"{{"files":[{}]}}"#, items.join(","))
 }
 
-fn send_err(stream: &mut TcpStream, code: u16, reason: &str, msg: &str) {
+fn send_err(
+    stream: &mut TcpStream,
+    code: u16,
+    reason: &str,
+    msg: &str,
+    keep_alive: bool,
+) -> bool {
     let body = format!(r#"{{"error":"{}"}}"#, json_escape(msg));
-    let _ = write_http_json(stream, code, reason, &body);
+    write_http_json_ka(stream, code, reason, &body, keep_alive).is_ok()
 }
 
 struct RejectedItem {
