@@ -4,6 +4,8 @@ use std::process;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
+#[cfg(unix)]
+use std::time::Instant;
 
 use rexdb_common::TrackingAllocator;
 use rexdb_schema::{AclRule, AclScope, AuthStore, Privilege};
@@ -14,6 +16,45 @@ use rexdb_storage::{EngineConfig, RexEngine};
 
 #[global_allocator]
 static ALLOC: TrackingAllocator = TrackingAllocator;
+
+/// POSIX signal handling for graceful shutdown (H1). Unix only; the handlers
+/// only flip atomic flags — everything else happens on the main thread.
+#[cfg(unix)]
+mod signals {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    const SIGINT: i32 = 2;
+    const SIGTERM: i32 = 15;
+
+    static SHUTDOWN_REQUESTED: AtomicBool = AtomicBool::new(false);
+    static SECOND_SIGNAL: AtomicBool = AtomicBool::new(false);
+
+    extern "C" {
+        fn signal(signum: i32, handler: extern "C" fn(i32)) -> usize;
+    }
+
+    extern "C" fn on_signal(_signum: i32) {
+        // Async-signal-safe: atomics only, no allocation, no I/O.
+        if SHUTDOWN_REQUESTED.swap(true, Ordering::SeqCst) {
+            SECOND_SIGNAL.store(true, Ordering::SeqCst);
+        }
+    }
+
+    pub fn install() {
+        unsafe {
+            signal(SIGTERM, on_signal);
+            signal(SIGINT, on_signal);
+        }
+    }
+
+    pub fn shutdown_requested() -> bool {
+        SHUTDOWN_REQUESTED.load(Ordering::SeqCst)
+    }
+
+    pub fn second_signal_received() -> bool {
+        SECOND_SIGNAL.load(Ordering::SeqCst)
+    }
+}
 
 fn run_repair(data_dir: &Path) {
     let engine = match RexEngine::open(data_dir, EngineConfig::default()) {
@@ -262,7 +303,7 @@ fn main() {
             .then_some(ttl_reclaim_interval_secs),
         ..Default::default()
     };
-    let handle = RexServer::new(engine, auth, server_cfg)
+    let handle = RexServer::new(Arc::clone(&engine), Arc::clone(&auth), server_cfg)
         .spawn()
         .expect("Failed to bind RexServer");
 
@@ -278,6 +319,50 @@ fn main() {
         max_rps_per_tenant
     );
 
+    // Graceful shutdown (H1, unix only): SIGTERM/SIGINT stop the listener,
+    // drain in-flight requests for at most 8 seconds, then run the regular
+    // ServerHandle::shutdown() + engine Drop path and exit with code 0.
+    // A second signal during the grace period exits immediately.
+    #[cfg(unix)]
+    {
+        const SHUTDOWN_GRACE: Duration = Duration::from_secs(8);
+        signals::install();
+        let mut grace_deadline: Option<Instant> = None;
+        loop {
+            thread::sleep(Duration::from_millis(100));
+            if signals::shutdown_requested() {
+                if grace_deadline.is_none() {
+                    eprintln!(
+                        "rexdb-server: shutdown signal received, closing listener and draining in-flight requests (grace {SHUTDOWN_GRACE:?})"
+                    );
+                    handle.begin_shutdown();
+                    grace_deadline = Some(Instant::now() + SHUTDOWN_GRACE);
+                } else if signals::second_signal_received() {
+                    eprintln!("rexdb-server: second shutdown signal, exiting immediately");
+                    break;
+                }
+            }
+            if let Some(deadline) = grace_deadline {
+                let active = handle.active_connections();
+                if active == 0 {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    eprintln!(
+                        "rexdb-server: grace period elapsed with {active} request(s) unfinished, exiting"
+                    );
+                    break;
+                }
+            }
+        }
+        handle.shutdown();
+        // Explicitly drop the engine so RexEngine::drop finishes its
+        // flush/close sequence before the process exits with code 0.
+        drop(auth);
+        drop(engine);
+    }
+
+    #[cfg(not(unix))]
     loop {
         thread::sleep(Duration::from_secs(60));
     }

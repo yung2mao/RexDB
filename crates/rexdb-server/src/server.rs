@@ -100,6 +100,7 @@ pub struct RexServer {
 pub struct ServerHandle {
     addr: SocketAddr,
     running: Arc<AtomicBool>,
+    active_conns: Arc<AtomicUsize>,
     join_handle: Option<JoinHandle<()>>,
     maint_handle: Option<JoinHandle<()>>,
     worker_handles: Vec<JoinHandle<()>>,
@@ -108,6 +109,21 @@ pub struct ServerHandle {
 impl ServerHandle {
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+
+    /// Number of connections currently accepted but not yet fully serviced.
+    pub fn active_connections(&self) -> usize {
+        self.active_conns.load(Ordering::SeqCst)
+    }
+
+    /// Stops accepting new connections immediately (H1 graceful shutdown step 1):
+    /// the listen loop exits and any connection it already accepted is closed.
+    /// In-flight requests keep running; call [`Self::shutdown`] afterwards to
+    /// join the threads once they have drained.
+    pub fn begin_shutdown(&self) {
+        self.running.store(false, Ordering::SeqCst);
+        // Wake the blocked accept() call so the listener socket is released promptly.
+        let _ = TcpStream::connect(self.addr);
     }
 
     pub fn shutdown(mut self) {
@@ -162,6 +178,7 @@ impl RexServer {
         let addr = listener.local_addr()?;
         let running = Arc::new(AtomicBool::new(true));
         let active_conns = Arc::new(AtomicUsize::new(0));
+        let handle_conns = Arc::clone(&active_conns);
         let rate_limiter = self
             .config
             .max_requests_per_sec_per_tenant
@@ -263,6 +280,7 @@ impl RexServer {
         Ok(ServerHandle {
             addr,
             running,
+            active_conns: handle_conns,
             join_handle: Some(join_handle),
             maint_handle,
             worker_handles,
