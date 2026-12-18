@@ -785,6 +785,7 @@ def extract_key_metrics(suite: str, bench_json: dict) -> Dict[str, float]:
     ragg = r.get("agg", {})
     llast = rlast.get("latency", {})
     lagg = ragg.get("latency", {})
+    qw = r.get("query_window", {}) or {}
     return {
         "write_pts_per_sec": float(w.get("throughput_pts_per_sec", 0.0)),
         "write_p50_ms": float(wlat.get("p50_ms", 0.0)),
@@ -802,6 +803,10 @@ def extract_key_metrics(suite: str, bench_json: dict) -> Dict[str, float]:
         "read_agg_qps": float(ragg.get("qps", 0.0)),
         "read_agg_p50_ms": float(lagg.get("p50_ms", 0.0)),
         "read_agg_p99_ms": float(lagg.get("p99_ms", 0.0)),
+        # Query-window calibration (sliding default): data-time advance rate and
+        # the window's max right end observed during the round.
+        "data_time_rate_x": float(w.get("data_time_rate_x", 0.0)),
+        "query_window_end_ts_max": float(qw.get("end_ts_max") or 0.0),
         "errors": float(w.get("errors", 0)) + float(r.get("errors", 0)),
         "rejected_items": float(w.get("rejected_items", 0)),
     }
@@ -1011,6 +1016,10 @@ def run_single_trial(
             bench_data = json.load(f)
 
         metrics = extract_key_metrics(args.suite, bench_data)
+        query_window_mode = None
+        qw_data = (bench_data.get("read", {}) or {}).get("query_window") or {}
+        if isinstance(qw_data, dict):
+            query_window_mode = qw_data.get("mode")
         dirty_reasons: List[str] = []
         if not gate_passed:
             dirty_reasons.append(f"gate_timeout(load1={load_before})")
@@ -1039,6 +1048,8 @@ def run_single_trial(
             "round": round_idx,
             "label": label,
             "elapsed_sec": elapsed,
+            "client_mode": bench_data.get("client_mode"),
+            "query_window_mode": query_window_mode,
             "load1_before": load_before,
             "load1_after": load_after,
             "load1_delta": load_delta,
@@ -1156,8 +1167,8 @@ def render_markdown(
                 f"{t['vm_hwm_mb'] if t['vm_hwm_mb'] is not None else '-'} | {st} |"
             )
     else:
-        lines.append("| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |")
-        lines.append("|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---|")
+        lines.append("| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |")
+        lines.append("|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|")
         for t in trials:
             m = t["metrics"]
             st = "CLEAN" if not t["dirty"] else f"DIRTY ({'; '.join(t['dirty_reasons'])})"
@@ -1165,6 +1176,8 @@ def render_markdown(
                 f"| {t['round']} | `{t['label']}` | {m['write_pts_per_sec']:,.1f} | "
                 f"{m['write_p99_ms']:.2f} | {m['read_qps']:,.1f} | {m['read_p99_ms']:.2f} | "
                 f"{m.get('read_last_p99_ms', 0.0):.2f} | {m.get('read_agg_p99_ms', 0.0):.2f} | "
+                f"{t.get('query_window_mode') or '-'} | {m.get('data_time_rate_x', 0.0):,.1f} | "
+                f"{m.get('query_window_end_ts_max', 0.0):,.0f} | "
                 f"{t['noise']['wa_max_pct']:.1f} | {t['load1_before']}→{t['load1_after']} | "
                 f"{t['vm_hwm_mb'] if t['vm_hwm_mb'] is not None else '-'} | {st} |"
             )
@@ -1185,6 +1198,7 @@ def render_markdown(
             "read_qps", "read_p50_ms", "read_p99_ms",
             "read_last_qps", "read_last_p50_ms", "read_last_p99_ms",
             "read_agg_qps", "read_agg_p50_ms", "read_agg_p99_ms",
+            "data_time_rate_x",
         ]
     )
     # With zero completed trials (initial/incremental placeholder summary) the

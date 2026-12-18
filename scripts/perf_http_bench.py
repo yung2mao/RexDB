@@ -32,6 +32,38 @@ Read latency per query type (`mixed` only):
   `read.qps` / `read.errors` / `read.latency` / `read.failure_counts` remain
   the totals and equal the sum of the two parts (count and errors exactly).
 
+Aggregation query window (`mixed` only) -- calibration note:
+  Each write batch advances the DATA time axis by `batch_rows * step_ms`
+  (default 100 x 100 ms = 10 s per batch), far faster than wall time, so a
+  fixed window `[base_ts, base_ts + 24h]` stops covering freshly written data
+  after `window_sec / data_time_rate` seconds (with the old defaults the
+  first ~31 s read hot data and the rest read a compacted cold region).
+  `--query-window-mode sliding` (default) makes the aggregation window follow
+  the WRITE FRONTIER: after every batch that returns success, the writer
+  publishes the batch's right end (`ts + batch_rows * step_ms`) to a shared,
+  monotonic non-decreasing frontier (thread mode: lock-guarded shared int;
+  process mode: `multiprocessing.Value` int64, lock on publish, unlocked
+  read). The aggregation window is
+  `end = --query-end-ts if given else frontier`;
+  `start = max(base_ts, end - --query-window-ms)`. This keeps the query shape
+  (96 x 15-minute buckets, 100 ms step) and the write load unchanged while
+  reads always land on the region being written. `LAST` has no window and is
+  untouched. `--query-window-mode fixed` keeps the legacy behavior
+  (`[base_ts, base_ts + --query-window-ms]`) for comparison only.
+  Result fields: `write.frontier_ts_ms` (frontier at the end),
+  `write.data_time_rate_x` ((frontier - base_ts) / 1000 / elapsed_sec),
+  `read.query_window = {mode, span_ms, end_ts_first, end_ts_last, end_ts_max}`
+  (first/last/max of the window's right end across all aggregation queries;
+  first = earliest worker's first, last/max = latest observed), and in fixed
+  mode `read.query_window.exhausted_after_sec` (= window_sec / data_time_rate,
+  i.e. after how many wall seconds new data falls outside the window).
+
+Read-only phase (`mixed` with `--writers 0`):
+  No warmup writes are performed (warmup writes rows!). Device-schema warmup
+  only happens when writers > 0 and `--no-warmup` is absent. Use
+  `--query-end-ts <frontier of the write phase>` to pin the aggregation
+  window's right end for a read-only run against an existing data dir.
+
 Failure recording (all modes):
   Every ultimately-failed request is recorded once -- transport errors (after the
   existing 15s-timeout x 1 auto-retry is exhausted), HTTP non-200 responses, and
@@ -195,6 +227,60 @@ class FailureRecorder:
                 "failures_truncated": self._total > len(self._records),
                 "failure_counts": {op: dict(cnts) for op, cnts in self._counts.items()},
             }
+
+
+class ThreadFrontier:
+    """Write frontier for the thread-mode mixed client: lock-guarded shared int,
+    monotonic non-decreasing (publish only raises it)."""
+
+    def __init__(self, initial: int) -> None:
+        self._lock = threading.Lock()
+        self._value = initial
+
+    def publish(self, ts_ms: int) -> None:
+        with self._lock:
+            if ts_ms > self._value:
+                self._value = ts_ms
+
+    def current(self) -> int:
+        with self._lock:
+            return self._value
+
+
+class ProcessFrontier:
+    """Write frontier for the process-mode mixed client: multiprocessing.Value
+    int64 shared with the workers; publish takes the lock, read is lock-free
+    (an int read is atomic and the frontier is only advisory for the window)."""
+
+    def __init__(self, initial: int) -> None:
+        self._value = multiprocessing.Value("q", initial)
+
+    def publish(self, ts_ms: int) -> None:
+        with self._value.get_lock():
+            if ts_ms > self._value.value:
+                self._value.value = ts_ms
+
+    def current(self) -> int:
+        return self._value.value
+
+
+def resolve_agg_window(
+    window_mode: str,
+    window_ms: int,
+    end_ts_pin: Optional[int],
+    frontier_value: int,
+    base_ts: int,
+) -> int:
+    """Return the aggregation window's right end (end_ts) for one query.
+
+    sliding: end = --query-end-ts if pinned, else the current write frontier.
+    fixed:   end = base_ts + window_ms (legacy behavior).
+    """
+    if window_mode == "fixed":
+        return base_ts + window_ms
+    if end_ts_pin is not None:
+        return end_ts_pin
+    return frontier_value
 
 
 def percentile(sorted_vals: List[float], p: float) -> float:
@@ -605,10 +691,13 @@ def _mixed_writer_worker(params: dict, out_q) -> None:
     """One mixed-mode write worker (process mode, module-level for spawn).
 
     Runs until its own deadline, then hands (lats, rows, pts, errs, rej,
-    failure_info) back to the parent via the queue.
+    failure_info) back to the parent via the queue. After every batch that
+    returns success, publishes the batch's right end (ts + batch_rows*step_ms)
+    to the shared write frontier (monotonic non-decreasing).
     """
     client = KeepAliveClient(params["host"], params["port"], auth=params["auth"], keep_alive=True)
     recorder = FailureRecorder()
+    frontier = params["frontier"]
     lats: List[float] = []
     rows = 0
     pts = 0
@@ -627,6 +716,7 @@ def _mixed_writer_worker(params: dict, out_q) -> None:
         ok, written, rej_cnt = verify_ilp_response(status, data, params["batch_rows"])
         if ok:
             lats.append(ms)
+            frontier.publish(ts + params["batch_rows"] * params["step_ms"])
         else:
             errs += 1
             rej += rej_cnt
@@ -640,30 +730,45 @@ def _mixed_writer_worker(params: dict, out_q) -> None:
 
 def _mixed_reader_worker(params: dict, out_q) -> None:
     """One mixed-mode read worker (process mode): alternates LAST / AVG-15m and
-    tracks latencies, errors and failure categories per query type. Hands
-    (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts,
-    failure_info) back via the queue."""
+    tracks latencies, errors and failure categories per query type. The
+    aggregation window follows the write frontier in sliding mode (see module
+    docstring). Hands (last_lats, agg_lats, last_errs, agg_errs, last_counts,
+    agg_counts, failure_info, win_first, win_last, win_max) back via the queue."""
     client = KeepAliveClient(params["host"], params["port"], auth=params["auth"], keep_alive=True)
     recorder = FailureRecorder()
+    frontier = params["frontier"]
+    window_mode = params["window_mode"]
+    window_ms = params["window_ms"]
+    end_ts_pin = params["end_ts_pin"]
+    base_ts = params["base_ts"]
     last_lats: List[float] = []
     agg_lats: List[float] = []
     last_errs = 0
     agg_errs = 0
     last_counts = {c: 0 for c in FAILURE_CATEGORIES}
     agg_counts = {c: 0 for c in FAILURE_CATEGORIES}
+    win_first: Optional[int] = None
+    win_last: Optional[int] = None
+    win_max: Optional[int] = None
     deadline = time.monotonic() + params["duration"]
     i = 0
     rid = params["rid"]
-    end_ts = params["base_ts"] + 86_400_000
     while time.monotonic() < deadline:
         dev_id = (rid + i) % params["devices"]
         is_last = i % 2 == 0
         if is_last:
             sql = f"SELECT LAST(power_kw) FROM {params['device_prefix']}.inv_{dev_id:04d}"
         else:
+            end_ts = resolve_agg_window(window_mode, window_ms, end_ts_pin, frontier.current(), base_ts)
+            start_ts = max(base_ts, end_ts - window_ms) if window_mode == "sliding" else base_ts
+            if win_first is None:
+                win_first = end_ts
+            win_last = end_ts
+            if win_max is None or end_ts > win_max:
+                win_max = end_ts
             sql = (
                 f"SELECT AVG(power_kw) FROM {params['device_prefix']}.inv_{dev_id:04d} "
-                f"WHERE time >= {params['base_ts']} AND time <= {end_ts} GROUP BY TIME(15m)"
+                f"WHERE time >= {start_ts} AND time <= {end_ts} GROUP BY TIME(15m)"
             )
         status, data, ms = client.request("POST", "/api/v1/query", sql.encode("utf-8"))
         if status == 200:
@@ -679,7 +784,7 @@ def _mixed_reader_worker(params: dict, out_q) -> None:
         i += 1
     client.close()
     out_q.put(
-        ("read", rid, (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts, recorder.info()))
+        ("read", rid, (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts, recorder.info(), win_first, win_last, win_max))
     )
 
 
@@ -692,6 +797,10 @@ def _aggregate_mixed_results(
     read_results: List[tuple],
     terminated: int,
     metrics: Optional[dict],
+    base_ts: int,
+    window_mode: str,
+    window_ms: int,
+    frontier_final: int,
 ) -> dict:
     """Merge write/read worker results into the mixed result dict.
 
@@ -720,7 +829,10 @@ def _aggregate_mixed_results(
     agg_errs = 0
     last_counts = {c: 0 for c in FAILURE_CATEGORIES}
     agg_counts = {c: 0 for c in FAILURE_CATEGORIES}
-    for ll, al, le, ae, lc, ac, finfo in read_results:
+    win_firsts: List[int] = []
+    win_lasts: List[int] = []
+    win_maxes: List[int] = []
+    for ll, al, le, ae, lc, ac, finfo, wf, wl, wm in read_results:
         last_lats.extend(ll)
         agg_lats.extend(al)
         last_errs += le
@@ -729,8 +841,28 @@ def _aggregate_mixed_results(
             last_counts[cat] += lc.get(cat, 0)
             agg_counts[cat] += ac.get(cat, 0)
         fail_rec.merge_info(finfo)
+        if wf is not None:
+            win_firsts.append(wf)
+        if wl is not None:
+            win_lasts.append(wl)
+        if wm is not None:
+            win_maxes.append(wm)
     all_read_lats = last_lats + agg_lats
     fail_info = fail_rec.info()
+
+    # Write frontier: the parent's frontier object holds the merged monotonic
+    # max right-end published by any successful batch (passed in as frontier_final).
+    rate = (frontier_final - base_ts) / 1000.0 / max(elapsed, 1e-6) if elapsed > 0 else 0.0
+    query_window: dict = {
+        "mode": window_mode,
+        "span_ms": window_ms,
+        "end_ts_first": min(win_firsts) if win_firsts else None,
+        "end_ts_last": max(win_lasts) if win_lasts else None,
+        "end_ts_max": max(win_maxes) if win_maxes else None,
+    }
+    if window_mode == "fixed":
+        query_window["exhausted_after_sec"] = round((window_ms / 1000.0) / rate, 2) if rate > 0 else None
+
     return {
         "mode": "mixed",
         "client_mode": client_mode,
@@ -746,12 +878,15 @@ def _aggregate_mixed_results(
             "rejected_items": write_rejected,
             "failure_counts": fail_info["failure_counts"]["write"],
             "latency": summarize_latencies(write_lats),
+            "frontier_ts_ms": frontier_final,
+            "data_time_rate_x": round(rate, 2),
         },
         "read": {
             "qps": round(len(all_read_lats) / max(elapsed, 1e-6), 1),
             "errors": last_errs + agg_errs,
             "failure_counts": fail_info["failure_counts"]["read"],
             "latency": summarize_latencies(all_read_lats),
+            "query_window": query_window,
             "last": {
                 "count": len(last_lats),
                 "qps": round(len(last_lats) / max(elapsed, 1e-6), 1),
@@ -783,11 +918,16 @@ def _run_mixed_threads(args: argparse.Namespace) -> tuple:
     """Legacy single-process client: writer/reader threads sharing the GIL.
 
     Workers accumulate locally (same tuple shapes as the process workers) and
-    publish under a lock at exit.
+    publish under a lock at exit. The write frontier is a lock-guarded shared
+    int; aggregation queries follow it in sliding mode.
     """
     stop_event = threading.Event()
     results = {"write": [], "read": []}
     lock = threading.Lock()
+    frontier = ThreadFrontier(args.base_ts)
+    window_mode = args.query_window_mode
+    window_ms = args.query_window_ms
+    end_ts_pin = args.query_end_ts
 
     def writer_fn(wid: int) -> None:
         c = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
@@ -808,6 +948,7 @@ def _run_mixed_threads(args: argparse.Namespace) -> tuple:
             ok, written, rej_cnt = verify_ilp_response(status, data, args.batch_rows)
             if ok:
                 lats.append(ms)
+                frontier.publish(ts + args.batch_rows * args.step_ms)
             else:
                 errs += 1
                 rej += rej_cnt
@@ -828,17 +969,26 @@ def _run_mixed_threads(args: argparse.Namespace) -> tuple:
         agg_errs = 0
         last_counts = {c_: 0 for c_ in FAILURE_CATEGORIES}
         agg_counts = {c_: 0 for c_ in FAILURE_CATEGORIES}
+        win_first: Optional[int] = None
+        win_last: Optional[int] = None
+        win_max: Optional[int] = None
         i = 0
-        end_ts = args.base_ts + 86_400_000
         while not stop_event.is_set():
             dev_id = (rid + i) % args.devices
             is_last = i % 2 == 0
             if is_last:
                 sql = f"SELECT LAST(power_kw) FROM {args.device_prefix}.inv_{dev_id:04d}"
             else:
+                end_ts = resolve_agg_window(window_mode, window_ms, end_ts_pin, frontier.current(), args.base_ts)
+                start_ts = max(args.base_ts, end_ts - window_ms) if window_mode == "sliding" else args.base_ts
+                if win_first is None:
+                    win_first = end_ts
+                win_last = end_ts
+                if win_max is None or end_ts > win_max:
+                    win_max = end_ts
                 sql = (
                     f"SELECT AVG(power_kw) FROM {args.device_prefix}.inv_{dev_id:04d} "
-                    f"WHERE time >= {args.base_ts} AND time <= {end_ts} GROUP BY TIME(15m)"
+                    f"WHERE time >= {start_ts} AND time <= {end_ts} GROUP BY TIME(15m)"
                 )
             status, data, ms = c.request("POST", "/api/v1/query", sql.encode("utf-8"))
             if status == 200:
@@ -855,7 +1005,7 @@ def _run_mixed_threads(args: argparse.Namespace) -> tuple:
         c.close()
         with lock:
             results["read"].append(
-                (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts, recorder.info())
+                (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts, recorder.info(), win_first, win_last, win_max)
             )
 
     threads: List[threading.Thread] = []
@@ -872,7 +1022,7 @@ def _run_mixed_threads(args: argparse.Namespace) -> tuple:
     stop_event.set()
     for t in threads:
         t.join()
-    return results["write"], results["read"], 0
+    return results["write"], results["read"], 0, frontier.current()
 
 
 def _run_mixed_process(args: argparse.Namespace) -> tuple:
@@ -884,6 +1034,7 @@ def _run_mixed_process(args: argparse.Namespace) -> tuple:
     large result payloads cannot deadlock a worker on a full pipe buffer.
     """
     out_q = multiprocessing.Queue()
+    frontier = ProcessFrontier(args.base_ts)
     procs: List[multiprocessing.Process] = []
     for wid in range(args.writers):
         params = {
@@ -899,6 +1050,7 @@ def _run_mixed_process(args: argparse.Namespace) -> tuple:
             "fields": args.fields,
             "device_prefix": args.device_prefix,
             "duration": args.duration,
+            "frontier": frontier,
         }
         procs.append(multiprocessing.Process(target=_mixed_writer_worker, args=(params, out_q)))
     for rid in range(args.readers):
@@ -911,6 +1063,10 @@ def _run_mixed_process(args: argparse.Namespace) -> tuple:
             "base_ts": args.base_ts,
             "device_prefix": args.device_prefix,
             "duration": args.duration,
+            "frontier": frontier,
+            "window_mode": args.query_window_mode,
+            "window_ms": args.query_window_ms,
+            "end_ts_pin": args.query_end_ts,
         }
         procs.append(multiprocessing.Process(target=_mixed_reader_worker, args=(params, out_q)))
 
@@ -954,29 +1110,31 @@ def _run_mixed_process(args: argparse.Namespace) -> tuple:
 
     write_results = [res for kind, _wid, res in collected if kind == "write"]
     read_results = [res for kind, _rid, res in collected if kind == "read"]
-    return write_results, read_results, terminated
+    return write_results, read_results, terminated, frontier.current()
 
 
 def cmd_mixed(args: argparse.Namespace) -> dict:
-    # Warm up devices so initial reads find registered schemas (parent-side in
-    # both client modes).
-    warm = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
-    for d in range(args.devices):
-        p = build_ilp_batch(args.device_prefix, d, args.base_ts, args.step_ms, 5, args.fields)
-        warm.request("POST", "/api/v1/write/ilp", p)
-    warm.close()
+    # Warm up devices so initial reads find registered schemas. Read-only
+    # phases (writers == 0) or --no-warmup must not write anything.
+    if args.writers > 0 and not args.no_warmup:
+        warm = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
+        for d in range(args.devices):
+            p = build_ilp_batch(args.device_prefix, d, args.base_ts, args.step_ms, 5, args.fields)
+            warm.request("POST", "/api/v1/write/ilp", p)
+        warm.close()
 
     t0 = time.perf_counter()
     if args.client_mode == "process":
-        write_results, read_results, terminated = _run_mixed_process(args)
+        write_results, read_results, terminated, frontier_final = _run_mixed_process(args)
     else:
-        write_results, read_results, terminated = _run_mixed_threads(args)
+        write_results, read_results, terminated, frontier_final = _run_mixed_threads(args)
     elapsed = time.perf_counter() - t0
 
     metrics = fetch_metrics(args.host, args.port, args.auth)
     result = _aggregate_mixed_results(
         elapsed, args.client_mode, args.writers, args.readers,
         write_results, read_results, terminated, metrics,
+        args.base_ts, args.query_window_mode, args.query_window_ms, frontier_final,
     )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return result
@@ -1118,6 +1276,33 @@ def main() -> None:
         help="Client architecture: process = one OS process per worker (spawn-safe, "
              "each worker stops at its own deadline); thread = legacy single-process "
              "GIL-shared client (kept to quantify client-side amplification)",
+    )
+    p_mix.add_argument(
+        "--query-window-mode",
+        choices=["sliding", "fixed"],
+        default="sliding",
+        help="Aggregation query window: sliding = right end follows the write "
+             "frontier (latest confirmed data); fixed = legacy [base_ts, base_ts + "
+             "--query-window-ms] (comparison only)",
+    )
+    p_mix.add_argument(
+        "--query-window-ms",
+        type=int,
+        default=86_400_000,
+        help="Aggregation window span in ms (default 24h = 96 x 15-minute buckets)",
+    )
+    p_mix.add_argument(
+        "--query-end-ts",
+        type=int,
+        default=None,
+        help="Pin the aggregation window's right end to this epoch ms (sliding mode; "
+             "e.g. the write phase's write.frontier_ts_ms for a read-only phase)",
+    )
+    p_mix.add_argument(
+        "--no-warmup",
+        action="store_true",
+        help="Skip device warmup writes (implied when --writers 0; read-only phases "
+             "against an existing data dir must not write)",
     )
 
     p_soak = sub.add_parser("soak-http", help="Sustained HTTP soak with periodic metrics sampling")

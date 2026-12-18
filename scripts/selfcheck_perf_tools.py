@@ -572,16 +572,30 @@ def check_mixed_aggregation() -> None:
     ]
     read_results = [
         ([0.5, 0.6], [5.0, 6.0, 7.0], 1, 0,
-         dict(zeros, timeout=1), dict(zeros), fail_info(1, 0, 1, "timeout")),
+         dict(zeros, timeout=1), dict(zeros), fail_info(1, 0, 1, "timeout"),
+         bench.DEFAULT_BASE_TS_MS + 200_000, bench.DEFAULT_BASE_TS_MS + 200_000, bench.DEFAULT_BASE_TS_MS + 200_000),
         ([0.7], [8.0], 0, 3,
-         dict(zeros), dict(zeros, conn_reset=3), fail_info(3, 0, 3, "conn_reset")),
+         dict(zeros), dict(zeros, conn_reset=3), fail_info(3, 0, 3, "conn_reset"),
+         bench.DEFAULT_BASE_TS_MS + 200_000, bench.DEFAULT_BASE_TS_MS + 200_000, bench.DEFAULT_BASE_TS_MS + 200_000),
     ]
     result = bench._aggregate_mixed_results(
-        10.0, "process", 2, 2, write_results, read_results, 1, {"active_files": 7}
+        10.0, "process", 2, 2, write_results, read_results, 1, {"active_files": 7},
+        bench.DEFAULT_BASE_TS_MS, "sliding", 86_400_000, bench.DEFAULT_BASE_TS_MS + 300_000,
     )
     rd = result["read"]
     check("mixed: client_mode passthrough", result["client_mode"] == "process")
     check("mixed: terminated passthrough", result["client_worker_terminated"] == 1)
+    check(
+        "mixed: frontier/rate fields",
+        result["write"]["frontier_ts_ms"] == bench.DEFAULT_BASE_TS_MS + 300_000
+        and result["write"]["data_time_rate_x"] == 30.0
+        and result["read"]["query_window"]["mode"] == "sliding"
+        and result["read"]["query_window"]["span_ms"] == 86_400_000
+        and result["read"]["query_window"]["end_ts_first"] == bench.DEFAULT_BASE_TS_MS + 200_000
+        and result["read"]["query_window"]["end_ts_max"] == bench.DEFAULT_BASE_TS_MS + 200_000
+        and "exhausted_after_sec" not in result["read"]["query_window"],
+        str(result["write"]["frontier_ts_ms"]) + "/" + str(result["read"]["query_window"]),
+    )
     check("mixed: read total count == last+agg", rd["latency"]["count"] == rd["last"]["count"] + rd["agg"]["count"])
     check("mixed: read total errors == last+agg", rd["errors"] == rd["last"]["errors"] + rd["agg"]["errors"])
     check("mixed: last/agg errors", rd["last"]["errors"] == 1 and rd["agg"]["errors"] == 3)
