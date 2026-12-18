@@ -571,7 +571,7 @@ fn handle_single_request(
                     return send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
                 }
             }
-            handle_admin_ttl(&req.body, engine)
+            handle_admin_ttl(&req.body, &req.query, engine)
         }
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
@@ -579,15 +579,28 @@ fn handle_single_request(
     write_http_json_ka(stream, status, reason, &json, keep_alive).is_ok()
 }
 
-fn handle_admin_ttl(body: &str, engine: &RexEngine) -> (u16, &'static str, String) {
-    let mut table_id: Option<u32> = None;
-    let mut table_ttl_ms: Option<i64> = None;
-    let mut device_path: Option<String> = None;
-    let mut device_ttl_ms: Option<i64> = None;
-    let mut reclaim = false;
-    let mut now_ms: Option<i64> = None;
-    let mut updated = false;
+/// Applies TTL policy updates from the admin endpoint (H3).
+///
+/// Parameters may come from the query string and/or the request body; the body
+/// wins per key. The whole batch is validated before anything is applied: any
+/// invalid value rejects the entire request with `invalid_ttl_param`, and a
+/// request with no recognizable parameter at all is rejected with
+/// `missing_ttl_params`. The success response shape is unchanged.
+fn handle_admin_ttl(
+    body: &str,
+    query: &HashMap<String, String>,
+    engine: &RexEngine,
+) -> (u16, &'static str, String) {
+    enum GlobalTtlAction {
+        Clear,
+        Set(i64),
+    }
 
+    // Merge query-string and body parameters; body overrides query per key.
+    let mut merged: Vec<(String, String)> = query
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
     for token in body.split(|c| c == '\n' || c == '&' || c == ';') {
         let t = token.trim();
         if t.is_empty() {
@@ -600,57 +613,68 @@ fn handle_admin_ttl(body: &str, engine: &RexEngine) -> (u16, &'static str, Strin
                 format!(r#"{{"error":"Invalid TTL parameter '{t}', expected key=value"}}"#),
             );
         };
-        let key = k.trim();
-        let val = v.trim();
-        match key {
+        let key = k.trim().to_string();
+        let val = v.trim().to_string();
+        merged.retain(|(ek, _)| *ek != key);
+        merged.push((key, val));
+    }
+    if merged.is_empty() {
+        return (400, "Bad Request", r#"{"error":"missing_ttl_params"}"#.into());
+    }
+
+    let invalid_param =
+        |param: &str| -> (u16, &'static str, String) {
+            (
+                400,
+                "Bad Request",
+                format!(r#"{{"error":"invalid_ttl_param","param":"{}"}}"#, json_escape(param)),
+            )
+        };
+
+    // Validate every parameter before mutating any state (no partial updates).
+    let mut global_ttl: Option<GlobalTtlAction> = None;
+    let mut table_id: Option<u32> = None;
+    let mut table_ttl_ms: Option<i64> = None;
+    let mut device_path: Option<String> = None;
+    let mut device_ttl_ms: Option<i64> = None;
+    let mut reclaim = false;
+    let mut now_ms: Option<i64> = None;
+
+    for (key, val) in &merged {
+        match key.as_str() {
             "global_ttl_ms" => {
                 if val.eq_ignore_ascii_case("none") || val == "0" {
-                    engine.set_global_ttl(None);
+                    global_ttl = Some(GlobalTtlAction::Clear);
                 } else {
                     match val.parse::<i64>() {
-                        Ok(ms) => engine.set_global_ttl(Some(ms)),
-                        Err(_) => {
-                            return (
-                                400,
-                                "Bad Request",
-                                r#"{"error":"Invalid global_ttl_ms"}"#.into(),
-                            )
-                        }
+                        Ok(ms) if ms > 0 => global_ttl = Some(GlobalTtlAction::Set(ms)),
+                        _ => return invalid_param(key),
                     }
                 }
-                updated = true;
             }
             "table_id" => match val.parse::<u32>() {
                 Ok(id) => table_id = Some(id),
-                Err(_) => return (400, "Bad Request", r#"{"error":"Invalid table_id"}"#.into()),
+                _ => return invalid_param(key),
             },
             "table_ttl_ms" => match val.parse::<i64>() {
-                Ok(ms) => table_ttl_ms = Some(ms),
-                Err(_) => {
-                    return (
-                        400,
-                        "Bad Request",
-                        r#"{"error":"Invalid table_ttl_ms"}"#.into(),
-                    )
-                }
+                Ok(ms) if ms >= 0 => table_ttl_ms = Some(ms),
+                _ => return invalid_param(key),
             },
-            "device" => device_path = Some(val.to_string()),
+            "device" => device_path = Some(val.clone()),
             "device_ttl_ms" => match val.parse::<i64>() {
-                Ok(ms) => device_ttl_ms = Some(ms),
-                Err(_) => {
-                    return (
-                        400,
-                        "Bad Request",
-                        r#"{"error":"Invalid device_ttl_ms"}"#.into(),
-                    )
-                }
+                Ok(ms) if ms >= 0 => device_ttl_ms = Some(ms),
+                _ => return invalid_param(key),
             },
             "reclaim" => {
-                reclaim = matches!(val.to_ascii_lowercase().as_str(), "1" | "true" | "yes");
+                reclaim = match val.to_ascii_lowercase().as_str() {
+                    "1" | "true" | "yes" => true,
+                    "0" | "false" | "no" => false,
+                    _ => return invalid_param(key),
+                };
             }
             "now_ms" => match val.parse::<i64>() {
-                Ok(ms) => now_ms = Some(ms),
-                Err(_) => return (400, "Bad Request", r#"{"error":"Invalid now_ms"}"#.into()),
+                Ok(ms) if ms >= 0 => now_ms = Some(ms),
+                _ => return invalid_param(key),
             },
             other => {
                 return (
@@ -662,6 +686,14 @@ fn handle_admin_ttl(body: &str, engine: &RexEngine) -> (u16, &'static str, Strin
         }
     }
 
+    let mut updated = false;
+    if let Some(action) = global_ttl {
+        match action {
+            GlobalTtlAction::Clear => engine.set_global_ttl(None),
+            GlobalTtlAction::Set(ms) => engine.set_global_ttl(Some(ms)),
+        }
+        updated = true;
+    }
     if let (Some(tid), Some(ttl)) = (table_id, table_ttl_ms) {
         engine.set_table_ttl(tid, ttl);
         updated = true;

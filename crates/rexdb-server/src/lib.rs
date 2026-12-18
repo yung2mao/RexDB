@@ -669,6 +669,93 @@ mod tests {
     }
 
     #[test]
+    fn test_h3_admin_ttl_param_validation() {
+        let dir = std::env::temp_dir().join("rexdb_h3_ttl_validation");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+        let ttl = || engine.ttl_policy_snapshot().global_ttl_ms;
+
+        // Empty body and no query params -> 400 missing_ttl_params, nothing applied
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "");
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains("missing_ttl_params"), "body={body}");
+        assert_eq!(ttl(), None);
+
+        // Non-numeric value -> invalid_ttl_param naming the parameter
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "global_ttl_ms=abc");
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains(r#""error":"invalid_ttl_param""#), "body={body}");
+        assert!(body.contains(r#""param":"global_ttl_ms""#), "body={body}");
+        assert_eq!(ttl(), None);
+
+        // Negative numeric values are invalid
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "table_ttl_ms=-5");
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains(r#""param":"table_ttl_ms""#), "body={body}");
+
+        // Partially valid + partially invalid -> rejected as a whole, no partial update
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/admin/ttl",
+            None,
+            "global_ttl_ms=60000\nreclaim=banana",
+        );
+        assert_eq!(code, 400, "body={body}");
+        assert!(body.contains(r#""param":"reclaim""#), "body={body}");
+        assert_eq!(ttl(), None, "rejected request must not change TTL");
+
+        // Query string works on its own
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/admin/ttl?global_ttl_ms=11111",
+            None,
+            "",
+        );
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains(r#""status":"ok""#) && body.contains(r#""updated":true"#));
+        assert_eq!(ttl(), Some(11111));
+
+        // Body wins when the same parameter appears in both
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/admin/ttl?global_ttl_ms=99999",
+            None,
+            "global_ttl_ms=22222",
+        );
+        assert_eq!(code, 200, "body={body}");
+        assert_eq!(ttl(), Some(22222), "body parameter must override query");
+
+        // Legal request keeps the documented response shape
+        let (code, body) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "reclaim=false");
+        assert_eq!(code, 200, "body={body}");
+        assert!(body.contains(r#""status":"ok""#) && body.contains(r#""reclaimed":false"#));
+
+        // 'none' still clears the global TTL (unchanged semantics)
+        let (code, _) = send_http(addr, "POST", "/api/v1/admin/ttl", None, "global_ttl_ms=none");
+        assert_eq!(code, 200);
+        assert_eq!(ttl(), None);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn test_write_rules_backtick_sparse_no_zero_pad_type_isolation_and_replace() {
         let dir = std::env::temp_dir().join("rexdb_write_rules_hardening");
         let _ = fs::remove_dir_all(&dir);
