@@ -20,6 +20,8 @@
 | H6 `grant-role` 对不存在的用户返回 ok；`create-user` 覆盖已有用户并清空其角色 | 纳入 | 失败必须报错，不能静默成功 |
 | H7 曲线查询 JSON 省略 `sum`、`first`、`last` | 纳入 | `SUM` 查询取不到结果 |
 | H8 `Cargo.toml` 声明 `rust-version` | 纳入 | 防止容器镜像与本地工具链漂移 |
+| H9 后台 Compaction 失败被静默吞掉（`server.rs:294` 的 `let _ = engine.compact()`） | 纳入（DEV 的 S2 报告发现） | 失败必须可见，否则文件持续堆积而无人知晓 |
+| H10 请求与查询计数缺少失败和按类型的拆分 | 纳入（同上） | 没有它，读请求失败和变慢只能靠临时打点才能归位 |
 | `user` CLI 未暴露禁用/启用用户 | 不纳入，列入已知问题 | 便利性 |
 | `--no-auth` 开关 | 不纳入，列入已知问题 | 同上 |
 | `rexdb.conf.example` 注释澄清 | 交 SHIPPER | 文件归属 |
@@ -82,6 +84,19 @@
 
 - 根 `Cargo.toml` 的 `[workspace.package]` 声明 `rust-version = "1.85"`（全部依赖的 MSRV 上限是 1.81，当前源码未用更新的语言特性），各 crate 继承。若 DEV 核对后发现必须用更高版本，按实际需要写并在交付里说明。
 
+### H9 Compaction 结果可见
+
+- 维护线程里 Compaction 返回 `Err` 时写一行日志（含错误原文），不再丢弃。
+- `/api/v1/metrics` 增加：`compaction_total`、`compaction_failed_total`、`compaction_last_duration_ms`、`compaction_last_status`（`"ok"` / `"failed"` / `"never"`）、`compaction_last_error`（无失败为 `null`）。
+- Compaction 失败不改变现有重试节奏（下一次周期照常尝试），不 panic，不影响读写。
+
+### H10 请求计数
+
+- `/api/v1/metrics` 增加：`requests_total` 与 `requests_failed_total`，各带按路由类别的拆分：`write_ilp`、`query_last`、`query_rollup`、`query_range`、`query_other`、`admin`、`other`。
+- 失败的定义：响应状态码 ≥ 500，或处理过程中连接对端断开导致响应没发完。4xx（鉴权失败、限流、参数错误）计入 `requests_total`，不计入失败。
+- 写路径被拒的单行（`rejected` 非空）不算请求失败。
+- 计数从进程启动开始累加，不随内存水位清零。
+
 ## 3. 可改范围
 
 `crates/`、`Cargo.toml`。`README.md`、`deploy/` 由 SHIPPER 同步（H2、H4 改变了文档说法），DEV 在交付里列出需要同步的条目即可。`HANDOFF.md` 不读不改。
@@ -99,6 +114,8 @@
 | H5 | 单元测试：带空格反引号路径提取出完整目标；无权用户得到 403 |
 | H6 | CLI 测试：三种错误路径的 stderr 与退出码；已有用户数据未被修改 |
 | H7 | 集成测试：`SUM(...) GROUP BY TIME(...)` 的响应含 `sum`、`first`、`last` |
+| H9 | 测试：Compaction 返回错误后，日志与指标里能看到失败，`compaction_failed_total` 加一 |
+| H10 | 集成测试：写入、两类查询、一次 500 与一次 403 之后，各计数符合上面的定义 |
 
 必须通过：
 
