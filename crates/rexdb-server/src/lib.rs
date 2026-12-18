@@ -1262,4 +1262,129 @@ mod tests {
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_f0_1_http_query_io_and_memory_errors_return_5xx_and_count_failures() {
+        let dir = std::env::temp_dir().join("rexdb_f0_1_http_5xx_mapping");
+        let _ = fs::remove_dir_all(&dir);
+        let base: i64 = 1_765_814_400_000;
+
+        // Seed 1 flushed `.rxf` file and close engine so cold caches must open from disk
+        let rxf_path = {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine
+                .register_template(
+                    "pv",
+                    vec![rexdb_common::ColumnSchema::new(
+                        0,
+                        "power_kw",
+                        rexdb_common::DataType::Float64,
+                    )],
+                )
+                .unwrap();
+            engine.register_device(1, tpl, "root.st01.inv01").unwrap();
+            engine
+                .write_batch(
+                    "root.st01.inv01",
+                    vec![base + 1_000, base + 2_000],
+                    vec![(0, rexdb_file::ColumnData::Float64(vec![10.0, 20.0]))],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            let meta = engine.list_active_files().pop().unwrap();
+            dir.join("data").join(&meta.rel_path)
+        };
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        // 1. Client schema/syntax errors MUST remain 400 Bad Request (not counted in requests_failed_total)
+        let (code, body) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            "SELECT LAST(no_such_col) FROM root.st01.inv01",
+        );
+        assert_eq!(code, 400, "body={body}");
+
+        // 2. Externally remove active `.rxf` -> real I/O ENOENT MUST map to 500 Internal Server Error
+        fs::remove_file(&rxf_path).unwrap();
+
+        let (code_last, body_last) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            "SELECT LAST(power_kw) FROM root.st01.inv01",
+        );
+        assert_eq!(code_last, 500, "expected 500 on I/O ENOENT, body={body_last}");
+        assert!(body_last.contains("I/O error"), "body={body_last}");
+
+        let rollup_sql = format!(
+            "SELECT AVG(power_kw) FROM root.st01.inv01 WHERE time >= {base} AND time <= {} GROUP BY TIME(15m)",
+            base + 3_600_000
+        );
+        let (code_rollup, body_rollup) = send_http(addr, "POST", "/api/v1/query", None, &rollup_sql);
+        assert_eq!(code_rollup, 500, "expected 500 on rollup I/O ENOENT, body={body_rollup}");
+
+        let integral_sql = format!(
+            "SELECT INTEGRAL(power_kw) FROM root.st01.inv01 WHERE time >= {base} AND time <= {}",
+            base + 3_600_000
+        );
+        let (code_range, body_range) = send_http(addr, "POST", "/api/v1/query", None, &integral_sql);
+        assert_eq!(code_range, 500, "expected 500 on range I/O ENOENT, body={body_range}");
+
+        // 3. Memory circuit breaker (L3 >= 95%) MUST map to 503 Service Unavailable
+        let pool = engine.memory_pool();
+        let r_wb = pool
+            .try_reserve(
+                rexdb_common::MemoryPoolKind::WriteBuffer,
+                pool.pool_limit_bytes(rexdb_common::MemoryPoolKind::WriteBuffer),
+            )
+            .unwrap();
+        let r_mi = pool
+            .try_reserve(
+                rexdb_common::MemoryPoolKind::MetaAndIndex,
+                pool.pool_limit_bytes(rexdb_common::MemoryPoolKind::MetaAndIndex),
+            )
+            .unwrap();
+        let r_qe = pool
+            .try_reserve(
+                rexdb_common::MemoryPoolKind::QueryExecution,
+                pool.pool_limit_bytes(rexdb_common::MemoryPoolKind::QueryExecution),
+            )
+            .unwrap();
+        let r_cp = pool
+            .try_reserve(
+                rexdb_common::MemoryPoolKind::Compaction,
+                pool.pool_limit_bytes(rexdb_common::MemoryPoolKind::Compaction),
+            )
+            .unwrap();
+        let (code_503, body_503) = send_http(addr, "POST", "/api/v1/query", None, &integral_sql);
+        assert_eq!(code_503, 503, "expected 503 under L3 memory pressure, body={body_503}");
+        drop((r_wb, r_mi, r_qe, r_cp));
+
+        // 4. Verify H10 metrics recorded all 4 server-side 5xx failures and excluded the 400 client error
+        let (m_code, metrics) = send_http(addr, "GET", "/api/v1/metrics", None, "");
+        assert_eq!(m_code, 200);
+        assert!(
+            metrics.contains(r#""requests_failed_total":{"total":4,"write_ilp":0,"query_last":1,"query_rollup":1,"query_range":2,"query_other":0,"admin":0,"other":0}"#),
+            "unexpected requests_failed_total in metrics:\n{metrics}"
+        );
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
