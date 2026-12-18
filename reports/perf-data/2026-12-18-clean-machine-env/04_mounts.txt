@@ -1,0 +1,69 @@
+# survey item: 04_mounts
+# remote command: findmnt -o TARGET,SOURCE,FSTYPE,OPTIONS; echo ---PROCMOUNTS---; cat /proc/mounts
+# captured: 2026-12-18T06:05:23Z
+# ---
+TARGET                                SOURCE                       FSTYPE      OPTIONS
+/                                     /dev/mapper/centos_bert-root xfs         rw,relatime,seclabel,attr2,inode64,noquota
+├─/sys                                sysfs                        sysfs       rw,nosuid,nodev,noexec,relatime,seclabel
+│ ├─/sys/kernel/security              securityfs                   securityfs  rw,nosuid,nodev,noexec,relatime
+│ ├─/sys/fs/cgroup                    tmpfs                        tmpfs       ro,nosuid,nodev,noexec,seclabel,mode=755
+│ │ ├─/sys/fs/cgroup/systemd          cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,xattr,release_agent=/usr/lib/systemd/systemd-cgroups-agent,name=systemd
+│ │ ├─/sys/fs/cgroup/perf_event       cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,perf_event
+│ │ ├─/sys/fs/cgroup/cpuset           cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,cpuset
+│ │ ├─/sys/fs/cgroup/freezer          cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,freezer
+│ │ ├─/sys/fs/cgroup/pids             cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,pids
+│ │ ├─/sys/fs/cgroup/cpu,cpuacct      cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,cpuacct,cpu
+│ │ ├─/sys/fs/cgroup/hugetlb          cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,hugetlb
+│ │ ├─/sys/fs/cgroup/blkio            cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,blkio
+│ │ ├─/sys/fs/cgroup/devices          cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,devices
+│ │ ├─/sys/fs/cgroup/memory           cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,memory
+│ │ └─/sys/fs/cgroup/net_cls,net_prio cgroup                       cgroup      rw,nosuid,nodev,noexec,relatime,seclabel,net_prio,net_cls
+│ ├─/sys/fs/pstore                    pstore                       pstore      rw,nosuid,nodev,noexec,relatime
+│ ├─/sys/kernel/config                configfs                     configfs    rw,relatime
+│ ├─/sys/fs/selinux                   selinuxfs                    selinuxfs   rw,relatime
+│ └─/sys/kernel/debug                 debugfs                      debugfs     rw,relatime
+├─/proc                               proc                         proc        rw,nosuid,nodev,noexec,relatime
+│ └─/proc/sys/fs/binfmt_misc          systemd-1                    autofs      rw,relatime,fd=25,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=25231
+│   └─/proc/sys/fs/binfmt_misc        binfmt_misc                  binfmt_misc rw,relatime
+├─/dev                                devtmpfs                     devtmpfs    rw,nosuid,seclabel,size=16377228k,nr_inodes=4094307,mode=755
+│ ├─/dev/shm                          tmpfs                        tmpfs       rw,nosuid,nodev,seclabel
+│ ├─/dev/pts                          devpts                       devpts      rw,nosuid,noexec,relatime,seclabel,gid=5,mode=620,ptmxmode=000
+│ ├─/dev/hugepages                    hugetlbfs                    hugetlbfs   rw,relatime,seclabel
+│ └─/dev/mqueue                       mqueue                       mqueue      rw,relatime,seclabel
+├─/run                                tmpfs                        tmpfs       rw,nosuid,nodev,seclabel,mode=755
+│ └─/run/user/0                       tmpfs                        tmpfs       rw,nosuid,nodev,relatime,seclabel,size=3277860k,mode=700
+├─/boot                               /dev/vda1                    xfs         rw,relatime,seclabel,attr2,inode64,noquota
+└─/home                               /dev/mapper/centos_bert-home xfs         rw,relatime,seclabel,attr2,inode64,noquota
+---PROCMOUNTS---
+rootfs / rootfs rw 0 0
+sysfs /sys sysfs rw,seclabel,nosuid,nodev,noexec,relatime 0 0
+proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0
+devtmpfs /dev devtmpfs rw,seclabel,nosuid,size=16377228k,nr_inodes=4094307,mode=755 0 0
+securityfs /sys/kernel/security securityfs rw,nosuid,nodev,noexec,relatime 0 0
+tmpfs /dev/shm tmpfs rw,seclabel,nosuid,nodev 0 0
+devpts /dev/pts devpts rw,seclabel,nosuid,noexec,relatime,gid=5,mode=620,ptmxmode=000 0 0
+tmpfs /run tmpfs rw,seclabel,nosuid,nodev,mode=755 0 0
+tmpfs /sys/fs/cgroup tmpfs ro,seclabel,nosuid,nodev,noexec,mode=755 0 0
+cgroup /sys/fs/cgroup/systemd cgroup rw,seclabel,nosuid,nodev,noexec,relatime,xattr,release_agent=/usr/lib/systemd/systemd-cgroups-agent,name=systemd 0 0
+pstore /sys/fs/pstore pstore rw,nosuid,nodev,noexec,relatime 0 0
+cgroup /sys/fs/cgroup/perf_event cgroup rw,seclabel,nosuid,nodev,noexec,relatime,perf_event 0 0
+cgroup /sys/fs/cgroup/cpuset cgroup rw,seclabel,nosuid,nodev,noexec,relatime,cpuset 0 0
+cgroup /sys/fs/cgroup/freezer cgroup rw,seclabel,nosuid,nodev,noexec,relatime,freezer 0 0
+cgroup /sys/fs/cgroup/pids cgroup rw,seclabel,nosuid,nodev,noexec,relatime,pids 0 0
+cgroup /sys/fs/cgroup/cpu,cpuacct cgroup rw,seclabel,nosuid,nodev,noexec,relatime,cpuacct,cpu 0 0
+cgroup /sys/fs/cgroup/hugetlb cgroup rw,seclabel,nosuid,nodev,noexec,relatime,hugetlb 0 0
+cgroup /sys/fs/cgroup/blkio cgroup rw,seclabel,nosuid,nodev,noexec,relatime,blkio 0 0
+cgroup /sys/fs/cgroup/devices cgroup rw,seclabel,nosuid,nodev,noexec,relatime,devices 0 0
+cgroup /sys/fs/cgroup/memory cgroup rw,seclabel,nosuid,nodev,noexec,relatime,memory 0 0
+cgroup /sys/fs/cgroup/net_cls,net_prio cgroup rw,seclabel,nosuid,nodev,noexec,relatime,net_prio,net_cls 0 0
+configfs /sys/kernel/config configfs rw,relatime 0 0
+/dev/mapper/centos_bert-root / xfs rw,seclabel,relatime,attr2,inode64,noquota 0 0
+selinuxfs /sys/fs/selinux selinuxfs rw,relatime 0 0
+systemd-1 /proc/sys/fs/binfmt_misc autofs rw,relatime,fd=25,pgrp=1,timeout=0,minproto=5,maxproto=5,direct,pipe_ino=25231 0 0
+debugfs /sys/kernel/debug debugfs rw,relatime 0 0
+hugetlbfs /dev/hugepages hugetlbfs rw,seclabel,relatime 0 0
+mqueue /dev/mqueue mqueue rw,seclabel,relatime 0 0
+/dev/vda1 /boot xfs rw,seclabel,relatime,attr2,inode64,noquota 0 0
+/dev/mapper/centos_bert-home /home xfs rw,seclabel,relatime,attr2,inode64,noquota 0 0
+tmpfs /run/user/0 tmpfs rw,seclabel,nosuid,nodev,relatime,size=3277860k,mode=700 0 0
+binfmt_misc /proc/sys/fs/binfmt_misc binfmt_misc rw,relatime 0 0

@@ -1,0 +1,68 @@
+== selfcheck_perf_tools ==
+python: 3.9.21 platform: win32
+PASS  cpu_list '1,5,6,7'
+PASS  cpu_list '0-7'
+PASS  cpu_list '0-2,6'
+PASS  cpu_list spaces
+PASS  cpu_list dedup
+PASS  cpu_list reversed-range raises
+PASS  cpu_list empty raises
+PASS  sampler baseline emits no sample
+PASS  sampler emits 1 sample
+PASS  sampler proc_cpu_pct == 25.0
+PASS  sampler proc_busy_cores == 0.25
+PASS  sampler cores_pct pinned 50%
+PASS  sampler thread counts present
+PASS  sampler gap emits no sample
+PASS  sampler resumes after gap at 0% (re-baselined)
+PASS  sampler aggregate sample_count
+PASS  sampler aggregate proc avg 12.5
+PASS  sampler aggregate proc p95/max
+PASS  sampler aggregate busy_cores max 0.25
+PASS  sampler aggregate cores avg/max
+PASS  sampler thread share note
+PASS  sampler stop() includes raw samples
+PASS  classify socket.timeout
+PASS  classify TimeoutError
+PASS  classify ConnectionResetError
+PASS  classify RemoteDisconnected
+PASS  classify ConnectionRefusedError
+PASS  classify http 404
+PASS  classify http 503
+PASS  classify verify-mismatch (200)
+PASS  record fields
+PASS  record detail sanitized
+PASS  record ts is epoch ms
+PASS  record body <=200 chars
+PASS  record control chars stripped
+PASS  record exception name
+PASS  cap: failures == 100
+PASS  cap: failures_total == 153
+PASS  cap: truncated flag
+PASS  counts: all categories present
+PASS  counts: write sum == 150 == write errors
+PASS  counts: read sum == 3 == read errors
+PASS  merge: totals add
+PASS  merge: cap respected
+PASS  merge: counts add
+PASS  empty: failures [] + zeros + not truncated
+[interrupt] stopping after 2 completed trial(s); interrupted round=2 label=shm phase=bench reason=SIGINT
+PASS  interrupted: 2 trials kept
+PASS  interrupted: info points at r2/shm
+PASS  interrupted: reason SIGINT + phase bench
+PASS  interrupted: partial file recorded
+PASS  interrupted: last_completed is r1/disk
+PASS  summary: complete=false after interrupt
+PASS  summary: trials_done/planned
+PASS  summary: interrupted marker present
+PASS  summary: no .tmp leftovers
+PASS  summary.md: interrupted status line
+PASS  summary.md: CPU ¿Ú¾¶ section
+PASS  summary.md: CPU per-trial table
+PASS  partial json: required fields
+
+[done] all trials complete.
+PASS  complete: 4 trials
+PASS  complete: no interrupted marker
+PASS  complete: clean aggregate present
+== done: 4 check groups, 0 failure(s) ==

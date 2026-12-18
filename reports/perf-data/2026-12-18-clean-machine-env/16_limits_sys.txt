@@ -1,0 +1,28 @@
+# survey item: 16_limits_sys
+# remote command: echo n=$(ulimit -n); echo u=$(ulimit -u); echo ---THP---; cat /sys/kernel/mm/transparent_hugepage/enabled; echo ---TMP---; df -h /tmp; echo ---FILE-MAX---; cat /proc/sys/fs/file-max; echo ---ID---; id; echo ---UPTIME---; cat /proc/uptime; echo ---TIME---; timedatectl || date; echo ---SELINUX---; getenforce
+# captured: 2026-12-18T06:05:44Z
+# ---
+n=1024
+u=127946
+---THP---
+[always] madvise never
+---TMP---
+文件系统                      容量  已用  可用 已用% 挂载点
+/dev/mapper/centos_bert-root   50G  5.3G   45G   11% /
+---FILE-MAX---
+3247154
+---ID---
+uid=0(root) gid=0(root) 组=0(root) 环境=unconfined_u:unconfined_r:unconfined_t:s0-s0:c0.c1023
+---UPTIME---
+6630.87 105597.90
+---TIME---
+      Local time: 五 2026-12-18 14:05:45 CST
+  Universal time: 五 2026-12-18 06:05:45 UTC
+        RTC time: 五 2026-12-18 06:05:45
+       Time zone: Asia/Shanghai (CST, +0800)
+     NTP enabled: yes
+NTP synchronized: yes
+ RTC in local TZ: no
+      DST active: n/a
+---SELINUX---
+Enforcing

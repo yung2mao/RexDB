@@ -1,0 +1,13 @@
+# survey item: 11_net_crates
+# remote command: for u in https://crates.io/ https://index.crates.io/config.json https://static.crates.io/; do echo == $u; curl -s -o /dev/null --max-time 15 -w 'http=%{http_code}\n' $u; echo curl_rc=$?; done
+# captured: 2026-12-18T06:05:32Z
+# ---
+== https://crates.io/
+http=403
+curl_rc=0
+== https://index.crates.io/config.json
+http=200
+curl_rc=0
+== https://static.crates.io/
+http=404
+curl_rc=0

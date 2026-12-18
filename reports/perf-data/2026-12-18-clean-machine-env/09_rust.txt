@@ -1,0 +1,41 @@
+# survey item: 09_rust
+# remote command: cargo --version; rustc --version; rustup --version; echo ---INSTALLED-TARGETS---; rustup target list --installed; echo ---CARGO-BIN---; ls ~/.cargo/bin; echo ---TOOLCHAINS---; ls ~/.rustup/toolchains; echo ---CARGO-CONFIG---; cat ~/.cargo/config.toml; cat ~/.cargo/config
+# captured: 2026-12-18T06:05:30Z
+# ---
+info: This is the version for the rustup toolchain manager, not the rustc compiler.
+info: the currently active `rustc` version is `rustc 1.100.1 (20ddd0171 2026-11-25)`
+cat: /root/.cargo/config: 没有那个文件或目录
+cargo 1.100.1 (3acc79c0c 2026-11-05)
+rustc 1.100.1 (20ddd0171 2026-11-25)
+rustup 1.29.4 (373310ae7 2026-12-15)
+---INSTALLED-TARGETS---
+x86_64-unknown-linux-gnu
+---CARGO-BIN---
+cargo
+cargo-clippy
+cargo-fmt
+cargo-miri
+clippy-driver
+rls
+rust-analyzer
+rustc
+rustdoc
+rustfmt
+rust-gdb
+rust-gdbgui
+rust-lldb
+rustup
+---TOOLCHAINS---
+stable-x86_64-unknown-linux-gnu
+---CARGO-CONFIG---
+[source.crates-io]
+replace-with = "rsproxy-sparse"
+
+[source.rsproxy-sparse]
+registry = "sparse+https://rsproxy.cn/index/"
+
+[registries.rsproxy]
+index = "sparse+https://rsproxy.cn/crates.io-index/"
+
+[net]
+git-fetch-with-cli = true

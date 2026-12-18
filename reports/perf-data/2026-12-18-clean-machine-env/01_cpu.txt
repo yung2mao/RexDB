@@ -1,0 +1,33 @@
+# survey item: 01_cpu
+# remote command: nproc; echo ---LSCPU---; lscpu; echo ---CPUINFO-MODEL-COUNT---; grep -m1 model.name /proc/cpuinfo; grep -c ^processor /proc/cpuinfo
+# captured: 2026-12-18T06:05:20Z
+# ---
+16
+---LSCPU---
+Architecture:          x86_64
+CPU op-mode(s):        32-bit, 64-bit
+Byte Order:            Little Endian
+CPU(s):                16
+On-line CPU(s) list:   0-15
+Thread(s) per core:    1
+Core(s) per socket:    16
+座：                 1
+NUMA 节点：         1
+厂商 ID：           AuthenticAMD
+CPU 系列：          25
+型号：              1
+型号名称：        AMD EPYC 7543 32-Core Processor
+步进：              1
+CPU MHz：             2799.998
+BogoMIPS：            5599.99
+虚拟化：           AMD-V
+超管理器厂商：  KVM
+虚拟化类型：     完全
+L1d 缓存：          64K
+L1i 缓存：          64K
+L2 缓存：           512K
+NUMA 节点0 CPU：    0-15
+Flags:                 fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm art rep_good nopl extd_apicid eagerfpu pni pclmulqdq ssse3 fma cx16 pcid sse4_1 sse4_2 x2apic movbe popcnt tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm cmp_legacy svm cr8_legacy abm sse4a misalignsse 3dnowprefetch osvw perfctr_core retpoline_amd ssbd ibrs ibpb stibp vmmcall fsgsbase tsc_adjust bmi1 avx2 smep bmi2 erms rdseed adx smap clflushopt clwb sha_ni xsaveopt xsavec xgetbv1 clzero xsaveerptr arat npt nrip_save umip vaes vpclmulqdq spec_ctrl intel_stibp arch_capabilities
+---CPUINFO-MODEL-COUNT---
+model name	: AMD EPYC 7543 32-Core Processor
+16

@@ -1,0 +1,14 @@
+# survey item: 02_memory
+# remote command: free -h; echo ---MEMINFO-KEY---; egrep '^(MemTotal|MemAvailable|SwapTotal|SwapFree|HugePages_Total|Hugepagesize)' /proc/meminfo
+# captured: 2026-12-18T06:05:21Z
+# ---
+              total        used        free      shared  buff/cache   available
+Mem:            31G        435M         25G        9.1M        5.1G         30G
+Swap:           15G          0B         15G
+---MEMINFO-KEY---
+MemTotal:       32778596 kB
+MemAvailable:   31760200 kB
+SwapTotal:      16515068 kB
+SwapFree:       16515068 kB
+HugePages_Total:       0
+Hugepagesize:       2048 kB

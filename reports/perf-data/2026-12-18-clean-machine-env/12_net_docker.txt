@@ -1,0 +1,10 @@
+# survey item: 12_net_docker
+# remote command: echo == registry-1.docker.io/v2/; curl -s -o /dev/null --max-time 15 -w 'http=%{http_code}\n' https://registry-1.docker.io/v2/; echo curl_rc=$?; echo == auth.docker.io; curl -s --max-time 15 -o /dev/null -w 'http=%{http_code}\n' 'https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/alpine:pull'; echo curl_rc=$?
+# captured: 2026-12-18T06:05:37Z
+# ---
+== registry-1.docker.io/v2/
+http=000
+curl_rc=7
+== auth.docker.io
+http=000
+curl_rc=7
