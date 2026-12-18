@@ -1,0 +1,50 @@
+# RexDB systemd service unit template
+# Install:
+#   sudo useradd --system --home-dir /var/lib/rexdb --shell /sbin/nologin rexdb
+#   sudo install -d -o rexdb -g rexdb -m 0750 /var/lib/rexdb /etc/rexdb
+#   sudo install -m 0755 rexdb-server /usr/local/bin/rexdb-server
+#   sudo install -o rexdb -g rexdb -m 0640 rexdb.conf.example /etc/rexdb/rexdb.conf
+#   sudo install -m 0644 deploy/rexdb.service /etc/systemd/system/rexdb.service
+#   sudo systemctl daemon-reload && sudo systemctl enable --now rexdb
+
+[Unit]
+Description=RexDB Edge Time-Series Database Server
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=rexdb
+Group=rexdb
+WorkingDirectory=/var/lib/rexdb
+
+# Keep --max-memory-mb (in /etc/rexdb/rexdb.conf) below MemoryMax so RexDB's
+# internal 3-tier backpressure triggers before cgroup OOM killer.
+ExecStart=/usr/local/bin/rexdb-server --config /etc/rexdb/rexdb.conf
+
+Restart=on-failure
+RestartSec=3s
+KillSignal=SIGTERM
+TimeoutStopSec=30s
+
+# Resource limits (adjust MemoryMax together with max_memory_mb in rexdb.conf)
+LimitNOFILE=65536
+MemoryHigh=320M
+MemoryMax=384M
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/rexdb
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rexdb
+
+[Install]
+WantedBy=multi-user.target
