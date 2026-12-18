@@ -944,9 +944,10 @@ fn handle_admin_ttl(
     }
     if let (Some(dev), Some(ttl)) = (device_path.as_deref(), device_ttl_ms) {
         if let Err(e) = engine.set_device_ttl(dev, ttl) {
+            let (status, reason) = map_engine_error(&e);
             return (
-                400,
-                "Bad Request",
+                status,
+                reason,
                 format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
             );
         }
@@ -1121,6 +1122,34 @@ fn send_err(
     write_http_json_ka(stream, code, reason, &body, keep_alive).is_ok()
 }
 
+/// Maps storage/query `RexError` variants to semantically accurate HTTP status codes:
+/// - Client/input/schema errors (`InvalidArgument`, `SchemaMismatch`) -> `400 Bad Request`
+/// - Backpressure / memory circuit breaker (`MemoryLimitExceeded`) -> `503 Service Unavailable`
+/// - Internal storage/I/O/corruption errors (`Io`, `ChecksumMismatch`, `InvalidFormat`,
+///   `Encoding`, `Decoding`) -> `500 Internal Server Error`
+fn map_engine_error(err: &RexError) -> (u16, &'static str) {
+    match err {
+        RexError::InvalidArgument(_) | RexError::SchemaMismatch(_) => (400, "Bad Request"),
+        RexError::MemoryLimitExceeded { .. } => (503, "Service Unavailable"),
+        RexError::Io(_)
+        | RexError::InvalidFormat(_)
+        | RexError::ChecksumMismatch { .. }
+        | RexError::Encoding(_)
+        | RexError::Decoding(_) => (500, "Internal Server Error"),
+    }
+}
+
+fn record_server_error(slot: &mut Option<(u16, &'static str)>, err: &RexError) {
+    let mapped = map_engine_error(err);
+    if mapped.0 >= 500 {
+        // Prefer 500 Internal Server Error over 503 Service Unavailable if both happen.
+        match slot {
+            Some((500, _)) => {}
+            _ => *slot = Some(mapped),
+        }
+    }
+}
+
 struct RejectedItem {
     line: usize,
     device: String,
@@ -1181,6 +1210,7 @@ fn handle_ilp_write(
     }
 
     let mut total_rows = 0usize;
+    let mut server_err: Option<(u16, &'static str)> = None;
     for (dev_path, mut dev_lines) in grouped {
         if let Some(sess) = session {
             if let Err(e) = auth.authorize(sess, Privilege::Write, &dev_path) {
@@ -1197,6 +1227,7 @@ fn handle_ilp_write(
 
         if !engine.device_exists(&dev_path) {
             if let Err(e) = register_ilp_device_from_batch(engine, &dev_path, &dev_lines) {
+                record_server_error(&mut server_err, &e);
                 for l in &dev_lines {
                     rejected.push(RejectedItem {
                         line: l.line_no,
@@ -1232,6 +1263,7 @@ fn handle_ilp_write(
                 let col_schema = match schema_res {
                     Ok(cs) => cs,
                     Err(e) => {
+                        record_server_error(&mut server_err, &e);
                         rejected.push(RejectedItem {
                             line: line.line_no,
                             device: dev_path.clone(),
@@ -1251,6 +1283,7 @@ fn handle_ilp_write(
                                 updated
                             }
                             Err(e) => {
+                                record_server_error(&mut server_err, &e);
                                 rejected.push(RejectedItem {
                                     line: line.line_no,
                                     device: dev_path.clone(),
@@ -1311,6 +1344,7 @@ fn handle_ilp_write(
         for (ts_vec, cols) in batch_groups {
             if let Err(e) = engine.write_batch(&dev_path, ts_vec, cols) {
                 dev_write_ok = false;
+                record_server_error(&mut server_err, &e);
                 rejected.push(RejectedItem {
                     line: dev_lines[0].line_no,
                     device: dev_path.clone(),
@@ -1327,9 +1361,10 @@ fn handle_ilp_write(
     let rejected_json: Vec<String> = rejected.iter().map(|r| r.to_json()).collect();
     if total_rows == 0 && !rejected.is_empty() {
         let first_err = json_escape(&rejected[0].error);
+        let (status, reason) = server_err.unwrap_or((400, "Bad Request"));
         (
-            400,
-            "Bad Request",
+            status,
+            reason,
             format!(
                 r#"{{"written_points":0,"rejected":[{}],"error":"{}"}}"#,
                 rejected_json.join(","),
@@ -1432,11 +1467,14 @@ fn handle_sql_query(
     let qe = QueryEngine::new(engine);
     match qe.execute_sql(sql) {
         Ok(res) => (200, "OK", query_result_to_json(&res)),
-        Err(e) => (
-            400,
-            "Bad Request",
-            format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
-        ),
+        Err(e) => {
+            let (status, reason) = map_engine_error(&e);
+            (
+                status,
+                reason,
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            )
+        }
     }
 }
 
@@ -1689,6 +1727,52 @@ mod tests {
             json,
             r#""requests_total":{"total":5,"write_ilp":2,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":2,"other":1},"requests_failed_total":{"total":2,"write_ilp":1,"query_last":0,"query_rollup":0,"query_range":0,"query_other":0,"admin":1,"other":0}"#,
             "json={json}"
+        );
+    }
+
+    #[test]
+    fn test_f0_1_map_engine_error_http_status_codes() {
+        assert_eq!(
+            map_engine_error(&RexError::InvalidArgument("bad syntax".into())),
+            (400, "Bad Request")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::SchemaMismatch("missing col".into())),
+            (400, "Bad Request")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::MemoryLimitExceeded {
+                pool: "QueryExecution".into(),
+                requested: 100,
+                available: 0,
+            }),
+            (503, "Service Unavailable")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::Io(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "missing rxf"
+            ))),
+            (500, "Internal Server Error")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::ChecksumMismatch {
+                expected: 1,
+                actual: 2,
+            }),
+            (500, "Internal Server Error")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::InvalidFormat("bad footer".into())),
+            (500, "Internal Server Error")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::Encoding("enc".into())),
+            (500, "Internal Server Error")
+        );
+        assert_eq!(
+            map_engine_error(&RexError::Decoding("dec".into())),
+            (500, "Internal Server Error")
         );
     }
 }
