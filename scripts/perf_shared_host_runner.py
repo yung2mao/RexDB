@@ -43,6 +43,20 @@ Server-process CPU sampling (record-only; NEVER affects CLEAN/DIRTY verdicts):
   CPU clearly NOT saturated while read latency stays high => in-engine contention.
   These numbers are for attribution only: the CLEAN/DIRTY rules (wa_max,
   load_delta, integrity errors/rejected) and their thresholds are unchanged.
+
+active_files sampling (record-only; NEVER affects CLEAN/DIRTY):
+  On the same 1-second cadence the runner polls GET /api/v1/metrics for
+  `active_files` during the trial window and stores the per-second series plus
+  first/last/min/max under the trial's `noise.active_files`. A failed metrics
+  request only increments `noise.active_files.sample_errors`; it never fails the
+  trial and never affects CLEAN/DIRTY. The bench's own `metrics_after` fetch is
+  unchanged.
+
+B4 client architecture:
+  `--client-mode process|thread` (default process, matching the driver default)
+  is passed through to `perf_http_bench.py mixed` and recorded in the summary
+  config; per-query-type read latencies (read_last_*/read_agg_*) are extracted
+  into per-round metrics and the summary tables.
 """
 
 import argparse
@@ -517,6 +531,74 @@ class ServerCpuSampler:
         return out
 
 
+class ActiveFilesSampler:
+    """Per-second GET /api/v1/metrics poller collecting `active_files` (record-only).
+
+    Runs on the same 1-second cadence as ServerCpuSampler, inside the trial
+    window only. A failed or non-200 metrics request only increments
+    `sample_errors` -- it never fails the trial and never affects CLEAN/DIRTY.
+    The per-second series is returned verbatim in `series` so raw data survives
+    in the per-round record; `metrics_after` handling is untouched.
+    """
+
+    def __init__(self, host: str, port: int, interval_sec: float = 1.0) -> None:
+        self.host = host
+        self.port = port
+        self.interval_sec = max(0.2, float(interval_sec))
+        self.samples: List[dict] = []
+        self.sample_errors = 0
+        self._stop = threading.Event()
+        self._thread: Optional[threading.Thread] = None
+
+    def start(self) -> None:
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _fetch_active_files(self) -> Optional[int]:
+        try:
+            conn = http.client.HTTPConnection(self.host, self.port, timeout=2.0)
+            conn.request("GET", "/api/v1/metrics")
+            resp = conn.getresponse()
+            data = resp.read()
+            conn.close()
+            if resp.status != 200:
+                return None
+            m = json.loads(data.decode("utf-8"))
+            af = m.get("active_files")
+            return int(af) if af is not None else None
+        except Exception:
+            return None
+
+    def _run(self) -> None:
+        while not self._stop.wait(self.interval_sec):
+            self._run_once_for_test()
+
+    def _run_once_for_test(self) -> None:
+        """Single poll cycle; lets the selfcheck drive the sampler without threads."""
+        af = self._fetch_active_files()
+        if af is None:
+            self.sample_errors += 1
+        else:
+            self.samples.append({"ts_epoch_ms": int(time.time() * 1000), "active_files": af})
+
+    def stop(self) -> dict:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=3)
+        out: dict = {
+            "sample_count": len(self.samples),
+            "sample_errors": self.sample_errors,
+            "interval_sec": self.interval_sec,
+        }
+        if self.samples:
+            vals = [s["active_files"] for s in self.samples]
+            out.update({"first": vals[0], "last": vals[-1], "min": min(vals), "max": max(vals)})
+        else:
+            out.update({"first": None, "last": None, "min": None, "max": None})
+        out["series"] = list(self.samples)
+        return out
+
+
 class Interrupted(Exception):
     """Raised from signal handlers to abort a run cleanly and durably.
 
@@ -699,6 +781,10 @@ def extract_key_metrics(suite: str, bench_json: dict) -> Dict[str, float]:
     r = bench_json.get("read", {})
     wlat = w.get("latency", {})
     rlat = r.get("latency", {})
+    rlast = r.get("last", {})
+    ragg = r.get("agg", {})
+    llast = rlast.get("latency", {})
+    lagg = ragg.get("latency", {})
     return {
         "write_pts_per_sec": float(w.get("throughput_pts_per_sec", 0.0)),
         "write_p50_ms": float(wlat.get("p50_ms", 0.0)),
@@ -708,6 +794,14 @@ def extract_key_metrics(suite: str, bench_json: dict) -> Dict[str, float]:
         "read_qps": float(r.get("qps", 0.0)),
         "read_p50_ms": float(rlat.get("p50_ms", 0.0)),
         "read_p99_ms": float(rlat.get("p99_ms", 0.0)),
+        # Per-query-type read stats (totals above are kept unchanged and equal
+        # the sum of the two parts; 0.0 fallback keeps old JSONs parseable).
+        "read_last_qps": float(rlast.get("qps", 0.0)),
+        "read_last_p50_ms": float(llast.get("p50_ms", 0.0)),
+        "read_last_p99_ms": float(llast.get("p99_ms", 0.0)),
+        "read_agg_qps": float(ragg.get("qps", 0.0)),
+        "read_agg_p50_ms": float(lagg.get("p50_ms", 0.0)),
+        "read_agg_p99_ms": float(lagg.get("p99_ms", 0.0)),
         "errors": float(w.get("errors", 0)) + float(r.get("errors", 0)),
         "rejected_items": float(w.get("rejected_items", 0)),
     }
@@ -722,6 +816,7 @@ def _write_partial_trial_json(
     exc: Exception,
     monitor: Optional[NoiseMonitor],
     cpu_sampler: Optional[ServerCpuSampler],
+    af_sampler: Optional[ActiveFilesSampler],
 ) -> str:
     """Persist what a killed trial managed to collect (rNN_<label>.partial.json)."""
     partial: dict = {
@@ -733,6 +828,7 @@ def _write_partial_trial_json(
         "interrupt_reason": exc.signame if isinstance(exc, Interrupted) else "KeyboardInterrupt",
         "noise_partial": None,
         "server_cpu_partial": None,
+        "active_files_partial": None,
     }
     if monitor is not None:
         partial["noise_partial"] = {
@@ -746,6 +842,11 @@ def _write_partial_trial_json(
             "clk_tck": cpu_sampler.clk_tck,
             "pinned_cpus": cpu_sampler.cpus,
             "samples": list(cpu_sampler.samples),
+        }
+    if af_sampler is not None:
+        partial["active_files_partial"] = {
+            "samples": list(af_sampler.samples),
+            "sample_errors": af_sampler.sample_errors,
         }
     partial_path = os.path.join(out_dir, "r%02d_%s.partial.json" % (round_idx, label))
     atomic_write_text(partial_path, json.dumps(partial, indent=2, ensure_ascii=False))
@@ -770,6 +871,7 @@ def run_single_trial(
     srv_proc: Optional[subprocess.Popen] = None
     monitor: Optional[NoiseMonitor] = None
     cpu_sampler: Optional[ServerCpuSampler] = None
+    af_sampler: Optional[ActiveFilesSampler] = None
     bench_proc: Optional[subprocess.Popen] = None
     trial_json_path = os.path.join(out_dir, "r%02d_%s.json" % (round_idx, label))
     try:
@@ -855,6 +957,8 @@ def run_single_trial(
                 "100",
                 "--duration",
                 str(args.duration),
+                "--client-mode",
+                str(args.client_mode),
                 "--json-out",
                 trial_json_path,
             ]
@@ -877,6 +981,8 @@ def run_single_trial(
             pinned_cpus = []
         cpu_sampler = ServerCpuSampler(srv_proc.pid, pinned_cpus, interval_sec=1.0)
         cpu_sampler.start()
+        af_sampler = ActiveFilesSampler("127.0.0.1", port, interval_sec=1.0)
+        af_sampler.start()
         t0 = time.time()
         bench_proc = subprocess.Popen(
             bench_cmd_wrapped, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True
@@ -891,6 +997,8 @@ def run_single_trial(
         monitor = None
         cpu_summary = cpu_sampler.stop()
         cpu_sampler = None
+        af_summary = af_sampler.stop()
+        af_sampler = None
         load_after = round(read_loadavg_1m(), 2)
         vm_hwm_mb, vm_rss_mb = read_proc_vm_mb(srv_proc.pid)
 
@@ -925,6 +1033,7 @@ def run_single_trial(
         noise_with_server_cpu = dict(noise)
         # Record-only attribution data; CLEAN/DIRTY rules above are unchanged.
         noise_with_server_cpu["server_cpu"] = cpu_summary
+        noise_with_server_cpu["active_files"] = af_summary
 
         trial_record = {
             "round": round_idx,
@@ -952,7 +1061,7 @@ def run_single_trial(
         return trial_record
     except (Interrupted, KeyboardInterrupt) as exc:
         exc.partial_file = _write_partial_trial_json(
-            out_dir, round_idx, label, started_at, phase, exc, monitor, cpu_sampler
+            out_dir, round_idx, label, started_at, phase, exc, monitor, cpu_sampler, af_sampler
         )
         exc.round = round_idx
         exc.label = label
@@ -967,6 +1076,11 @@ def run_single_trial(
         if cpu_sampler is not None:
             try:
                 cpu_sampler.stop()
+            except Exception:
+                pass
+        if af_sampler is not None:
+            try:
+                af_sampler.stop()
             except Exception:
                 pass
         if srv_proc is not None:
@@ -1021,6 +1135,7 @@ def render_markdown(
     lines.append("")
     lines.append(f"- **Suite / Mode**: `{args.suite}` / `{args.mode}`（交错顺序 `{l_a} -> {l_b}` × {args.rounds} 轮）")
     lines.append(f"- **CPU 核绑定**: Server=`{args.server_cpus or 'unpinned'}`, Client=`{args.client_cpus or 'unpinned'}`（宿主机总核数 `{read_ncpu()}`）")
+    lines.append(f"- **客户端模式**: `client_mode={getattr(args, 'client_mode', 'process')}`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）")
     lines.append(f"- **调度提权**: `boost_server={args.boost_server}`")
     lines.append(f"- **负载门控 / 脏样本阈值**: `load1 <= {args.max_load_ratio} * ncpu`, `wa_max <= {args.max_wa}%`, `load_delta <= {args.max_load_delta_ratio} * ncpu`")
     lines.append(f"- **内存预算 / 预热**: `--max-memory-mb {args.max_memory_mb}`, `warmup={args.warmup_sec}s`")
@@ -1041,14 +1156,15 @@ def render_markdown(
                 f"{t['vm_hwm_mb'] if t['vm_hwm_mb'] is not None else '-'} | {st} |"
             )
     else:
-        lines.append("| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |")
-        lines.append("|---:|---|---:|---:|---:|---:|---:|---|---:|---|")
+        lines.append("| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |")
+        lines.append("|---:|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---|")
         for t in trials:
             m = t["metrics"]
             st = "CLEAN" if not t["dirty"] else f"DIRTY ({'; '.join(t['dirty_reasons'])})"
             lines.append(
                 f"| {t['round']} | `{t['label']}` | {m['write_pts_per_sec']:,.1f} | "
                 f"{m['write_p99_ms']:.2f} | {m['read_qps']:,.1f} | {m['read_p99_ms']:.2f} | "
+                f"{m.get('read_last_p99_ms', 0.0):.2f} | {m.get('read_agg_p99_ms', 0.0):.2f} | "
                 f"{t['noise']['wa_max_pct']:.1f} | {t['load1_before']}→{t['load1_after']} | "
                 f"{t['vm_hwm_mb'] if t['vm_hwm_mb'] is not None else '-'} | {st} |"
             )
@@ -1064,7 +1180,12 @@ def render_markdown(
     keys = (
         ["throughput_pts_per_sec", "p50_ms", "p95_ms", "p99_ms"]
         if args.suite == "b2"
-        else ["write_pts_per_sec", "write_p50_ms", "write_p95_ms", "write_p99_ms", "read_qps", "read_p50_ms", "read_p99_ms"]
+        else [
+            "write_pts_per_sec", "write_p50_ms", "write_p95_ms", "write_p99_ms",
+            "read_qps", "read_p50_ms", "read_p99_ms",
+            "read_last_qps", "read_last_p50_ms", "read_last_p99_ms",
+            "read_agg_qps", "read_agg_p50_ms", "read_agg_p99_ms",
+        ]
     )
     # With zero completed trials (initial/incremental placeholder summary) the
     # aggregates have no metric entries yet; render only what exists.
@@ -1106,6 +1227,22 @@ def render_markdown(
         "- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。"
         "归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。"
     )
+    lines.append(
+        "- `noise.active_files`：试验窗口内每秒请求一次 `GET /api/v1/metrics` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。"
+        "字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；"
+        "逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。"
+    )
+    af_trials = [t for t in trials if isinstance(t.get("noise", {}).get("active_files"), dict)]
+    if af_trials:
+        lines.append("")
+        lines.append("| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |")
+        lines.append("|---:|---|---:|---:|---|---|")
+        for t in af_trials:
+            af = t["noise"]["active_files"]
+            lines.append(
+                f"| {t['round']} | `{t['label']}` | {af['sample_count']} | {af['sample_errors']} | "
+                f"{af['min']}/{af['max']} | {af['first']}/{af['last']} |"
+            )
     cpu_trials = [t for t in trials if isinstance(t.get("noise", {}).get("server_cpu"), dict)]
     if cpu_trials:
         lines.append("")
@@ -1302,6 +1439,13 @@ def main() -> None:
     parser.add_argument("--writers", type=int, default=6, help="B4 mixed writers")
     parser.add_argument("--readers", type=int, default=4, help="B4 mixed readers")
     parser.add_argument("--duration", type=int, default=120, help="B4 duration seconds")
+    parser.add_argument(
+        "--client-mode",
+        choices=["process", "thread"],
+        default="process",
+        help="B4 mixed client architecture passed to perf_http_bench.py "
+             "(default process, matching the driver's own default)",
+    )
 
     args = parser.parse_args()
     os.makedirs(args.out_dir, exist_ok=True)

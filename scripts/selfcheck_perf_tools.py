@@ -502,6 +502,115 @@ def check_runner_summary_durability() -> None:
         shutil.rmtree(out_dir, ignore_errors=True)
 
 
+# --- 5. runner active_files sampler (stubbed metrics fetch) ------------------
+def check_active_files_sampler() -> None:
+    sampler = runner.ActiveFilesSampler("127.0.0.1", 6655)
+    seq = {"n": 0}
+
+    def fake_fetch_ok():
+        seq["n"] += 1
+        return [12, 15, 15, 20, 18, 9][min(seq["n"] - 1, 5)]
+
+    def fake_fetch_fail():
+        return None
+
+    saved = runner.ActiveFilesSampler._fetch_active_files
+    try:
+        runner.ActiveFilesSampler._fetch_active_files = lambda self: fake_fetch_ok()
+        for _ in range(6):
+            sampler._run_once_for_test()
+        check("af: 6 samples collected", len(sampler.samples) == 6, str(len(sampler.samples)))
+        s = sampler.stop()
+        check("af: first/last", s["first"] == 12 and s["last"] == 9, str(s))
+        check("af: min/max", s["min"] == 9 and s["max"] == 20, str(s))
+        check("af: sample_count 6, errors 0", s["sample_count"] == 6 and s["sample_errors"] == 0)
+        check(
+            "af: series kept verbatim",
+            isinstance(s["series"], list) and len(s["series"]) == 6
+            and set(s["series"][0].keys()) == {"ts_epoch_ms", "active_files"},
+            str(s["series"][:1]),
+        )
+        sampler2 = runner.ActiveFilesSampler("127.0.0.1", 6655)
+        runner.ActiveFilesSampler._fetch_active_files = lambda self: fake_fetch_fail()
+        for _ in range(3):
+            sampler2._run_once_for_test()
+        s2 = sampler2.stop()
+        check("af: failures only count sample_errors", s2["sample_errors"] == 3 and s2["sample_count"] == 0, str(s2))
+        check(
+            "af: empty sampler nulls",
+            s2["first"] is None and s2["last"] is None and s2["min"] is None and s2["max"] is None,
+            str(s2),
+        )
+    finally:
+        runner.ActiveFilesSampler._fetch_active_files = saved
+
+
+# --- 6. bench mixed aggregation invariants (synthetic worker results) --------
+def check_mixed_aggregation() -> None:
+    zeros = {c: 0 for c in bench.FAILURE_CATEGORIES}
+
+    def fail_info(total, w_n, r_n, cat):
+        counts = {
+            "write": {c: 0 for c in bench.FAILURE_CATEGORIES},
+            "read": {c: 0 for c in bench.FAILURE_CATEGORIES},
+        }
+        counts["write"][cat] = w_n
+        counts["read"][cat] = r_n
+        return {
+            "failures": [
+                {"ts_epoch_ms": 1, "op": "write", "category": cat, "http_status": None,
+                 "exception": None, "detail": ""}
+            ] * min(total, 0),
+            "failures_total": total,
+            "failures_truncated": False,
+            "failure_counts": counts,
+        }
+
+    write_results = [
+        ([1.0, 2.0], 100, 600, 0, 0, fail_info(0, 0, 0, "timeout")),
+        ([3.0], 50, 300, 2, 0, fail_info(2, 2, 0, "conn_refused")),
+    ]
+    read_results = [
+        ([0.5, 0.6], [5.0, 6.0, 7.0], 1, 0,
+         dict(zeros, timeout=1), dict(zeros), fail_info(1, 0, 1, "timeout")),
+        ([0.7], [8.0], 0, 3,
+         dict(zeros), dict(zeros, conn_reset=3), fail_info(3, 0, 3, "conn_reset")),
+    ]
+    result = bench._aggregate_mixed_results(
+        10.0, "process", 2, 2, write_results, read_results, 1, {"active_files": 7}
+    )
+    rd = result["read"]
+    check("mixed: client_mode passthrough", result["client_mode"] == "process")
+    check("mixed: terminated passthrough", result["client_worker_terminated"] == 1)
+    check("mixed: read total count == last+agg", rd["latency"]["count"] == rd["last"]["count"] + rd["agg"]["count"])
+    check("mixed: read total errors == last+agg", rd["errors"] == rd["last"]["errors"] + rd["agg"]["errors"])
+    check("mixed: last/agg errors", rd["last"]["errors"] == 1 and rd["agg"]["errors"] == 3)
+    check(
+        "mixed: per-type counts sum == per-type errors",
+        sum(rd["last"]["failure_counts"].values()) == rd["last"]["errors"]
+        and sum(rd["agg"]["failure_counts"].values()) == rd["agg"]["errors"],
+    )
+    check(
+        "mixed: read failure_counts == per-type merged",
+        rd["failure_counts"]["timeout"] == 1 and rd["failure_counts"]["conn_reset"] == 3
+        and sum(rd["failure_counts"].values()) == rd["errors"],
+        str(rd["failure_counts"]),
+    )
+    check("mixed: write errors/rejected", result["write"]["errors"] == 2 and result["write"]["rejected_items"] == 0)
+    check(
+        "mixed: write failure_counts sum == errors",
+        sum(result["write"]["failure_counts"].values()) == result["write"]["errors"],
+    )
+    check("mixed: last/agg qps fields", rd["last"]["qps"] == 0.3 and rd["agg"]["qps"] == 0.4, str((rd["last"]["qps"], rd["agg"]["qps"])))
+    check("mixed: metrics_after passthrough", result["metrics_after"] == {"active_files": 7})
+    check(
+        "mixed: per-type latency fields complete",
+        set(rd["last"].keys()) == {"count", "qps", "errors", "failure_counts", "latency"}
+        and set(rd["agg"].keys()) == {"count", "qps", "errors", "failure_counts", "latency"},
+        str(sorted(rd["last"].keys())),
+    )
+
+
 def main() -> int:
     print("== selfcheck_perf_tools ==")
     print("python:", sys.version.split()[0], "platform:", sys.platform)
@@ -509,7 +618,9 @@ def main() -> int:
     check_sampler()
     check_failure_recording()
     check_runner_summary_durability()
-    print("== done: %d check groups, %d failure(s) ==" % (4, len(FAILURES)))
+    check_active_files_sampler()
+    check_mixed_aggregation()
+    print("== done: %d check groups, %d failure(s) ==" % (6, len(FAILURES)))
     return 1 if FAILURES else 0
 
 

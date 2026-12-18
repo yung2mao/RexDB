@@ -8,7 +8,29 @@ Supports 4 benchmark modes over HTTP/1.1 (with Keep-Alive connection reuse):
   2. query     : Energy query latency benchmark (LAST, 1m/5m/15m/1h Rollup, COUNTER_DELTA, INTEGRAL).
                  Supports `--multiprocess` to bypass Python GIL for true server-side latency/QPS.
   3. mixed     : Concurrent read/write mixed workload with strict response-body verification.
+                 Client architecture selectable via `--client-mode process|thread`
+                 (default process); see "Mixed-mode client" below.
   4. soak-http : Sustained HTTP ingestion + periodic `/api/v1/metrics` sampling.
+
+Mixed-mode client (`mixed` only):
+  `--client-mode process` (default): every write/read worker runs in its own OS
+  process (multiprocessing, spawn-safe module-level worker functions). Each
+  worker stops at its own deadline (duration passed down by the parent); the
+  parent joins with a timeout and terminates stragglers -- terminated workers
+  are counted in `client_worker_terminated` and contribute no data (no zeros
+  are fabricated). Device warmup stays in the parent. Children return latency
+  arrays, counters and failure records; the parent merges and re-applies the
+  100-record cap. `--client-mode thread`: the legacy single-process
+  GIL-shared client, kept to quantify client-side amplification. Both modes
+  emit the SAME result structure, tagged with `"client_mode"`.
+
+Read latency per query type (`mixed` only):
+  Readers alternate `SELECT LAST(power_kw) FROM <dev>` and
+  `SELECT AVG(power_kw) ... GROUP BY TIME(15m)`. The result splits these into
+  `read.last` and `read.agg`, each with `count`, `qps`, `errors`, `latency`
+  (same fields as `summarize_latencies`) and per-category `failure_counts`.
+  `read.qps` / `read.errors` / `read.latency` / `read.failure_counts` remain
+  the totals and equal the sum of the two parts (count and errors exactly).
 
 Failure recording (all modes):
   Every ultimately-failed request is recorded once -- transport errors (after the
@@ -59,7 +81,9 @@ import concurrent.futures
 import http.client
 import json
 import math
+import multiprocessing
 import os
+import queue
 import socket
 import threading
 import time
@@ -140,13 +164,16 @@ class FailureRecorder:
             op: {c: 0 for c in FAILURE_CATEGORIES} for op in ("read", "write")
         }
 
-    def record(self, op: str, status: int, exc: Optional[BaseException] = None, body: bytes = b"") -> None:
+    def record(self, op: str, status: int, exc: Optional[BaseException] = None, body: bytes = b"") -> str:
+        """Record one failed request; returns its category name (so callers can
+        maintain per-query-type counts from the same classification)."""
         rec = make_failure_record(op, status, exc, body)
         with self._lock:
             self._total += 1
             self._counts[op][rec["category"]] += 1
             if len(self._records) < MAX_FAILURE_RECORDS:
                 self._records.append(rec)
+        return rec["category"]
 
     def merge_info(self, info: dict) -> None:
         with self._lock:
@@ -574,27 +601,202 @@ def cmd_query(args: argparse.Namespace) -> dict:
     return summary
 
 
-def cmd_mixed(args: argparse.Namespace) -> dict:
-    stop_event = threading.Event()
+def _mixed_writer_worker(params: dict, out_q) -> None:
+    """One mixed-mode write worker (process mode, module-level for spawn).
+
+    Runs until its own deadline, then hands (lats, rows, pts, errs, rej,
+    failure_info) back to the parent via the queue.
+    """
+    client = KeepAliveClient(params["host"], params["port"], auth=params["auth"], keep_alive=True)
+    recorder = FailureRecorder()
+    lats: List[float] = []
+    rows = 0
+    pts = 0
+    errs = 0
+    rej = 0
+    deadline = time.monotonic() + params["duration"]
+    seq = 0
+    wid = params["wid"]
+    while time.monotonic() < deadline:
+        dev_id = (wid + seq * params["writers"]) % params["devices"]
+        ts = params["base_ts"] + seq * params["batch_rows"] * params["step_ms"]
+        payload = build_ilp_batch(
+            params["device_prefix"], dev_id, ts, params["step_ms"], params["batch_rows"], params["fields"]
+        )
+        status, data, ms = client.request("POST", "/api/v1/write/ilp", payload)
+        ok, written, rej_cnt = verify_ilp_response(status, data, params["batch_rows"])
+        if ok:
+            lats.append(ms)
+        else:
+            errs += 1
+            rej += rej_cnt
+            recorder.record("write", status, client.last_exc, data)
+        rows += written
+        pts += written * params["fields"]
+        seq += 1
+    client.close()
+    out_q.put(("write", wid, (lats, rows, pts, errs, rej, recorder.info())))
+
+
+def _mixed_reader_worker(params: dict, out_q) -> None:
+    """One mixed-mode read worker (process mode): alternates LAST / AVG-15m and
+    tracks latencies, errors and failure categories per query type. Hands
+    (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts,
+    failure_info) back via the queue."""
+    client = KeepAliveClient(params["host"], params["port"], auth=params["auth"], keep_alive=True)
+    recorder = FailureRecorder()
+    last_lats: List[float] = []
+    agg_lats: List[float] = []
+    last_errs = 0
+    agg_errs = 0
+    last_counts = {c: 0 for c in FAILURE_CATEGORIES}
+    agg_counts = {c: 0 for c in FAILURE_CATEGORIES}
+    deadline = time.monotonic() + params["duration"]
+    i = 0
+    rid = params["rid"]
+    end_ts = params["base_ts"] + 86_400_000
+    while time.monotonic() < deadline:
+        dev_id = (rid + i) % params["devices"]
+        is_last = i % 2 == 0
+        if is_last:
+            sql = f"SELECT LAST(power_kw) FROM {params['device_prefix']}.inv_{dev_id:04d}"
+        else:
+            sql = (
+                f"SELECT AVG(power_kw) FROM {params['device_prefix']}.inv_{dev_id:04d} "
+                f"WHERE time >= {params['base_ts']} AND time <= {end_ts} GROUP BY TIME(15m)"
+            )
+        status, data, ms = client.request("POST", "/api/v1/query", sql.encode("utf-8"))
+        if status == 200:
+            (last_lats if is_last else agg_lats).append(ms)
+        else:
+            cat = recorder.record("read", status, client.last_exc, data)
+            if is_last:
+                last_errs += 1
+                last_counts[cat] += 1
+            else:
+                agg_errs += 1
+                agg_counts[cat] += 1
+        i += 1
+    client.close()
+    out_q.put(
+        ("read", rid, (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts, recorder.info()))
+    )
+
+
+def _aggregate_mixed_results(
+    elapsed: float,
+    client_mode: str,
+    writers: int,
+    readers: int,
+    write_results: List[tuple],
+    read_results: List[tuple],
+    terminated: int,
+    metrics: Optional[dict],
+) -> dict:
+    """Merge write/read worker results into the mixed result dict.
+
+    Both client modes produce the same tuple shapes, so the structure below is
+    identical for process and thread modes. Totals stay exact sums of the two
+    read query types (count and errors); no missing-worker data is fabricated
+    (terminated workers simply contribute nothing and are counted in
+    `client_worker_terminated`).
+    """
+    fail_rec = FailureRecorder()
     write_lats: List[float] = []
-    read_lats: List[float] = []
     write_rows = 0
     write_pts = 0
     write_errs = 0
     write_rejected = 0
-    read_errs = 0
+    for lats, rows, pts, errs, rej, finfo in write_results:
+        write_lats.extend(lats)
+        write_rows += rows
+        write_pts += pts
+        write_errs += errs
+        write_rejected += rej
+        fail_rec.merge_info(finfo)
+    last_lats: List[float] = []
+    agg_lats: List[float] = []
+    last_errs = 0
+    agg_errs = 0
+    last_counts = {c: 0 for c in FAILURE_CATEGORIES}
+    agg_counts = {c: 0 for c in FAILURE_CATEGORIES}
+    for ll, al, le, ae, lc, ac, finfo in read_results:
+        last_lats.extend(ll)
+        agg_lats.extend(al)
+        last_errs += le
+        agg_errs += ae
+        for cat in FAILURE_CATEGORIES:
+            last_counts[cat] += lc.get(cat, 0)
+            agg_counts[cat] += ac.get(cat, 0)
+        fail_rec.merge_info(finfo)
+    all_read_lats = last_lats + agg_lats
+    fail_info = fail_rec.info()
+    return {
+        "mode": "mixed",
+        "client_mode": client_mode,
+        "writers": writers,
+        "readers": readers,
+        "client_worker_terminated": terminated,
+        "duration_sec": round(elapsed, 3),
+        "write": {
+            "verified_written_rows": write_rows,
+            "total_points": write_pts,
+            "throughput_pts_per_sec": round(write_pts / max(elapsed, 1e-6), 1),
+            "errors": write_errs,
+            "rejected_items": write_rejected,
+            "failure_counts": fail_info["failure_counts"]["write"],
+            "latency": summarize_latencies(write_lats),
+        },
+        "read": {
+            "qps": round(len(all_read_lats) / max(elapsed, 1e-6), 1),
+            "errors": last_errs + agg_errs,
+            "failure_counts": fail_info["failure_counts"]["read"],
+            "latency": summarize_latencies(all_read_lats),
+            "last": {
+                "count": len(last_lats),
+                "qps": round(len(last_lats) / max(elapsed, 1e-6), 1),
+                "errors": last_errs,
+                "failure_counts": dict(last_counts),
+                "latency": summarize_latencies(last_lats),
+            },
+            "agg": {
+                "count": len(agg_lats),
+                "qps": round(len(agg_lats) / max(elapsed, 1e-6), 1),
+                "errors": agg_errs,
+                "failure_counts": dict(agg_counts),
+                "latency": summarize_latencies(agg_lats),
+            },
+        },
+        "failures": fail_info["failures"],
+        "failures_total": fail_info["failures_total"],
+        "failures_truncated": fail_info["failures_truncated"],
+        "metrics_after": metrics,
+    }
+
+
+# Process-mode workers may legitimately need up to two 15s timeouts to finish
+# their last in-flight request after the deadline before the parent terminates.
+MIXED_JOIN_GRACE_SEC = 35.0
+
+
+def _run_mixed_threads(args: argparse.Namespace) -> tuple:
+    """Legacy single-process client: writer/reader threads sharing the GIL.
+
+    Workers accumulate locally (same tuple shapes as the process workers) and
+    publish under a lock at exit.
+    """
+    stop_event = threading.Event()
+    results = {"write": [], "read": []}
     lock = threading.Lock()
-    fail_rec = FailureRecorder()
 
     def writer_fn(wid: int) -> None:
-        nonlocal write_rows, write_pts, write_errs, write_rejected
         c = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
-        local_lats: List[float] = []
-        local_rows = 0
-        local_pts = 0
-        local_errs = 0
-        local_rej = 0
-        local_fail = FailureRecorder()
+        recorder = FailureRecorder()
+        lats: List[float] = []
+        rows = 0
+        pts = 0
+        errs = 0
+        rej = 0
         seq = 0
         while not stop_event.is_set():
             dev_id = (wid + seq * args.writers) % args.devices
@@ -603,36 +805,35 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
                 args.device_prefix, dev_id, ts, args.step_ms, args.batch_rows, args.fields
             )
             status, data, ms = c.request("POST", "/api/v1/write/ilp", payload)
-            ok, written, rej = verify_ilp_response(status, data, args.batch_rows)
+            ok, written, rej_cnt = verify_ilp_response(status, data, args.batch_rows)
             if ok:
-                local_lats.append(ms)
+                lats.append(ms)
             else:
-                local_errs += 1
-                local_rej += rej
-                local_fail.record("write", status, c.last_exc, data)
-            local_rows += written
-            local_pts += written * args.fields
+                errs += 1
+                rej += rej_cnt
+                recorder.record("write", status, c.last_exc, data)
+            rows += written
+            pts += written * args.fields
             seq += 1
         c.close()
         with lock:
-            write_lats.extend(local_lats)
-            write_rows += local_rows
-            write_pts += local_pts
-            write_errs += local_errs
-            write_rejected += local_rej
-            fail_rec.merge_info(local_fail.info())
+            results["write"].append((lats, rows, pts, errs, rej, recorder.info()))
 
     def reader_fn(rid: int) -> None:
-        nonlocal read_errs
         c = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
-        local_lats: List[float] = []
-        local_errs = 0
-        local_fail = FailureRecorder()
+        recorder = FailureRecorder()
+        last_lats: List[float] = []
+        agg_lats: List[float] = []
+        last_errs = 0
+        agg_errs = 0
+        last_counts = {c_: 0 for c_ in FAILURE_CATEGORIES}
+        agg_counts = {c_: 0 for c_ in FAILURE_CATEGORIES}
         i = 0
         end_ts = args.base_ts + 86_400_000
         while not stop_event.is_set():
             dev_id = (rid + i) % args.devices
-            if i % 2 == 0:
+            is_last = i % 2 == 0
+            if is_last:
                 sql = f"SELECT LAST(power_kw) FROM {args.device_prefix}.inv_{dev_id:04d}"
             else:
                 sql = (
@@ -641,26 +842,23 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
                 )
             status, data, ms = c.request("POST", "/api/v1/query", sql.encode("utf-8"))
             if status == 200:
-                local_lats.append(ms)
+                (last_lats if is_last else agg_lats).append(ms)
             else:
-                local_errs += 1
-                local_fail.record("read", status, c.last_exc, data)
+                cat = recorder.record("read", status, c.last_exc, data)
+                if is_last:
+                    last_errs += 1
+                    last_counts[cat] += 1
+                else:
+                    agg_errs += 1
+                    agg_counts[cat] += 1
             i += 1
         c.close()
         with lock:
-            read_lats.extend(local_lats)
-            read_errs += local_errs
-            fail_rec.merge_info(local_fail.info())
-
-    # Warm up devices so initial reads find registered schemas
-    warm = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
-    for d in range(args.devices):
-        p = build_ilp_batch(args.device_prefix, d, args.base_ts, args.step_ms, 5, args.fields)
-        warm.request("POST", "/api/v1/write/ilp", p)
-    warm.close()
+            results["read"].append(
+                (last_lats, agg_lats, last_errs, agg_errs, last_counts, agg_counts, recorder.info())
+            )
 
     threads: List[threading.Thread] = []
-    t0 = time.perf_counter()
     for w in range(args.writers):
         t = threading.Thread(target=writer_fn, args=(w,))
         t.start()
@@ -674,35 +872,112 @@ def cmd_mixed(args: argparse.Namespace) -> dict:
     stop_event.set()
     for t in threads:
         t.join()
+    return results["write"], results["read"], 0
+
+
+def _run_mixed_process(args: argparse.Namespace) -> tuple:
+    """Process-mode client: one OS process per write/read worker (spawn-safe).
+
+    Each worker stops at its own deadline; the parent joins with a timeout and
+    terminates stragglers (counted and reported, not silently normalized). A
+    collector thread drains the result queue concurrently with the joins so
+    large result payloads cannot deadlock a worker on a full pipe buffer.
+    """
+    out_q = multiprocessing.Queue()
+    procs: List[multiprocessing.Process] = []
+    for wid in range(args.writers):
+        params = {
+            "wid": wid,
+            "host": args.host,
+            "port": args.port,
+            "auth": args.auth,
+            "writers": args.writers,
+            "devices": args.devices,
+            "base_ts": args.base_ts,
+            "step_ms": args.step_ms,
+            "batch_rows": args.batch_rows,
+            "fields": args.fields,
+            "device_prefix": args.device_prefix,
+            "duration": args.duration,
+        }
+        procs.append(multiprocessing.Process(target=_mixed_writer_worker, args=(params, out_q)))
+    for rid in range(args.readers):
+        params = {
+            "rid": rid,
+            "host": args.host,
+            "port": args.port,
+            "auth": args.auth,
+            "devices": args.devices,
+            "base_ts": args.base_ts,
+            "device_prefix": args.device_prefix,
+            "duration": args.duration,
+        }
+        procs.append(multiprocessing.Process(target=_mixed_reader_worker, args=(params, out_q)))
+
+    collected: List[tuple] = []
+    collector_stop = threading.Event()
+
+    def _collect() -> None:
+        while not collector_stop.is_set():
+            try:
+                collected.append(out_q.get(timeout=0.2))
+            except queue.Empty:
+                continue
+            except (OSError, ValueError):
+                break
+
+    collector = threading.Thread(target=_collect, daemon=True)
+    collector.start()
+
+    for p in procs:
+        p.start()
+
+    join_deadline = time.monotonic() + args.duration + MIXED_JOIN_GRACE_SEC
+    terminated = 0
+    for p in procs:
+        p.join(timeout=max(1.0, join_deadline - time.monotonic()))
+        if p.is_alive():
+            p.terminate()
+            p.join(timeout=3)
+            terminated += 1
+
+    collector_stop.set()
+    collector.join(timeout=2)
+    while True:  # final drain for anything still buffered
+        try:
+            collected.append(out_q.get_nowait())
+        except queue.Empty:
+            break
+        except (OSError, ValueError):
+            break
+    out_q.close()
+
+    write_results = [res for kind, _wid, res in collected if kind == "write"]
+    read_results = [res for kind, _rid, res in collected if kind == "read"]
+    return write_results, read_results, terminated
+
+
+def cmd_mixed(args: argparse.Namespace) -> dict:
+    # Warm up devices so initial reads find registered schemas (parent-side in
+    # both client modes).
+    warm = KeepAliveClient(args.host, args.port, auth=args.auth, keep_alive=True)
+    for d in range(args.devices):
+        p = build_ilp_batch(args.device_prefix, d, args.base_ts, args.step_ms, 5, args.fields)
+        warm.request("POST", "/api/v1/write/ilp", p)
+    warm.close()
+
+    t0 = time.perf_counter()
+    if args.client_mode == "process":
+        write_results, read_results, terminated = _run_mixed_process(args)
+    else:
+        write_results, read_results, terminated = _run_mixed_threads(args)
     elapsed = time.perf_counter() - t0
 
     metrics = fetch_metrics(args.host, args.port, args.auth)
-    fail_info = fail_rec.info()
-    result = {
-        "mode": "mixed",
-        "writers": args.writers,
-        "readers": args.readers,
-        "duration_sec": round(elapsed, 3),
-        "write": {
-            "verified_written_rows": write_rows,
-            "total_points": write_pts,
-            "throughput_pts_per_sec": round(write_pts / max(elapsed, 1e-6), 1),
-            "errors": write_errs,
-            "rejected_items": write_rejected,
-            "failure_counts": fail_info["failure_counts"]["write"],
-            "latency": summarize_latencies(write_lats),
-        },
-        "read": {
-            "qps": round(len(read_lats) / max(elapsed, 1e-6), 1),
-            "errors": read_errs,
-            "failure_counts": fail_info["failure_counts"]["read"],
-            "latency": summarize_latencies(read_lats),
-        },
-        "failures": fail_info["failures"],
-        "failures_total": fail_info["failures_total"],
-        "failures_truncated": fail_info["failures_truncated"],
-        "metrics_after": metrics,
-    }
+    result = _aggregate_mixed_results(
+        elapsed, args.client_mode, args.writers, args.readers,
+        write_results, read_results, terminated, metrics,
+    )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return result
 
@@ -836,6 +1111,14 @@ def main() -> None:
     p_mix.add_argument("--batch-rows", type=int, default=100)
     p_mix.add_argument("--fields", type=int, default=6)
     p_mix.add_argument("--duration", type=int, default=120)
+    p_mix.add_argument(
+        "--client-mode",
+        choices=["process", "thread"],
+        default="process",
+        help="Client architecture: process = one OS process per worker (spawn-safe, "
+             "each worker stops at its own deadline); thread = legacy single-process "
+             "GIL-shared client (kept to quantify client-side amplification)",
+    )
 
     p_soak = sub.add_parser("soak-http", help="Sustained HTTP soak with periodic metrics sampling")
     add_common(p_soak)
