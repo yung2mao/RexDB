@@ -1,0 +1,53 @@
+=== F4d kill9 recovery check (musl binary)
+kill9 check verdict: PASS
+  confirmed batches/rows: 5289/528900 | in-flight: 0 | restart: 0.1s | verify: 5409 queries in 2.59s
+  result JSON -> /tmp/rexdb_kill9_musl/kill9_result.json
+F4D_EXIT=0
+=== F4e-1 musl SIGTERM graceful shutdown under continuous writes
+health=ok pid=29199
+batchA={"written_points":2,"rejected":[]}|200
+SIGTERM_to_exit_sec=0.21
+server_exit_code=0
+confirmed_lines=113
+=== F4e-1b restart same data dir, verify all confirmed points
+health=ok
+VERIFY pass=115 fail=0
+last_confirmed=1765814512000 112
+span_count_probe=
+=== F4e-2 second SIGTERM during grace period -> immediate exit
+health=ok
+{"written_points":1,"rejected":[]}
+second_TERM_to_exit_sec=0.00
+second_exit_code=0
+=== F6 systemd smoke
+--- systemd-analyze verify
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:39] Unknown lvalue 'MemoryHigh' in section 'Service'
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:40] Unknown lvalue 'MemoryMax' in section 'Service'
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:45] Failed to parse protect system value, ignoring: strict
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:47] Unknown lvalue 'ReadWritePaths' in section 'Service'
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:48] Unknown lvalue 'ProtectKernelTunables' in section 'Service'
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:49] Unknown lvalue 'ProtectKernelModules' in section 'Service'
+[/root/rexdb_f_4ef8f88/deploy/rexdb.service:50] Unknown lvalue 'ProtectControlGroups' in section 'Service'
+rexdb.service: command /usr/local/bin/rexdb-server is not executable: 没有那个文件或目录
+VERIFY_FAIL
+--- install
+data_dir = /var/lib/rexdb
+Created symlink from /etc/systemd/system/multi-user.target.wants/rexdb.service to /etc/systemd/system/rexdb.service.
+--- active + write + read
+active
+write={"written_points":2,"rejected":[]}|200
+last={"type":"last","timestamp":1765814500000,"value":12.5}
+--- systemctl stop (expect graceful, exit code 0, <= 8s)
+stop_elapsed_sec=0.21
+Result=success
+ExecMainStatus=0
+ActiveState=inactive
+--- restart, data consistent
+active
+last_after={"type":"last","timestamp":1765814500000,"value":12.5}
+--- cleanup
+Removed symlink /etc/systemd/system/multi-user.target.wants/rexdb.service.
+--- leftover processes (expect none)
+NO_LEFTOVER
+F4F6_DONE
+[exit=0]

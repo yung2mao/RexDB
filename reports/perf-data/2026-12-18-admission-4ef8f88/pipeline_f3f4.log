@@ -1,0 +1,25 @@
+=== F3 kill9 recovery check (SIGKILL, release binary)
+kill9 check verdict: PASS
+  confirmed batches/rows: 5792/579200 | in-flight: 0 | restart: 0.1s | verify: 5912 queries in 2.76s
+  result JSON -> /tmp/rexdb_kill9/kill9_result.json
+F3_EXIT=0
+=== F4a musl toolchain
+info: downloading component rust-std
+=== F4b build-linux-musl.sh
+   Compiling rexdb-server v0.1.0 (/root/rexdb_f_4ef8f88/crates/rexdb-server)
+ WARN rustc_codegen_ssa::back::link Linker does not support -static-pie command line option. Retrying with -static instead.
+    Finished `release` profile [optimized] target(s) in 10.04s
+-rwxr-xr-x. 1 root root 1.8M 12月 18 16:51 /root/rexdb_f_4ef8f88/dist/musl/rexdb-server-x86_64-unknown-linux-musl
+-rw-r--r--. 1 root root  105 12月 18 16:51 /root/rexdb_f_4ef8f88/dist/musl/rexdb-server-x86_64-unknown-linux-musl.sha256
+==> Done. Artifacts written to /root/rexdb_f_4ef8f88/dist/musl
+MUSL_EXIT=0
+=== F4c artifacts
+总用量 1752
+drwxr-xr-x. 2 root root     105 12月 18 16:51 .
+drwxr-xr-x. 3 root root      18 12月 18 16:51 ..
+-rwxr-xr-x. 1 root root 1786240 12月 18 16:51 rexdb-server-x86_64-unknown-linux-musl
+-rw-r--r--. 1 root root     105 12月 18 16:51 rexdb-server-x86_64-unknown-linux-musl.sha256
+410917f315c0669e98ef22044ba713fd9721f22f3a444ce606837446882b34b9  dist/musl/rexdb-server-x86_64-unknown-linux-musl
+dist/musl/rexdb-server-x86_64-unknown-linux-musl: ELF 64-bit LSB executable, x86-64, version 1 (SYSV), statically linked, BuildID[sha1]=bfb367e071386e9c2583b723eaf9caee96c926fd, stripped
+F3F4_DONE
+[exit=0]

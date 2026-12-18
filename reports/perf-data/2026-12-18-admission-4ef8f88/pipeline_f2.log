@@ -1,0 +1,48 @@
+=== F2-0 toolchain claim: rustc >= 1.85
+rustc 1.100.1 (20ddd0171 2026-11-25)
+=== F2-1 build (README step 1)
+    Finished `release` profile [optimized] target(s) in 7.23s
+=== F2-2 default start (README step 2: port 6655, data dir ./rexdb_data)
+--- health (no auth):
+{"status":"ok","active_files":0,"memory_used_bytes":0,"heap_allocated_bytes":299874,"heap_peak_bytes":308168,"disk_mode":"Normal","console_enabled":false}
+=== F2-3 create roles/users WHILE server running (README literal order)
+{"status":"ok","action":"create-role","role":"superadmin"}
+rc=0
+{"status":"ok","action":"grant","role":"superadmin","privilege":"admin","scope":"global"}
+rc=0
+{"status":"ok","action":"create-user","user":"admin"}
+rc=0
+{"status":"ok","action":"grant-role","user":"admin","role":"superadmin"}
+rc=0
+{"status":"ok","action":"create-role","role":"plant_rw"}
+rc=0
+{"status":"ok","action":"grant","role":"plant_rw","privilege":"read","scope":"path:root.plant01"}
+rc=0
+{"status":"ok","action":"grant","role":"plant_rw","privilege":"write","scope":"path:root.plant01"}
+rc=0
+{"status":"ok","action":"create-user","user":"operator"}
+rc=0
+{"status":"ok","action":"grant-role","user":"operator","role":"plant_rw"}
+rc=0
+=== F2-4 restart with auth (README step 3 last command)
+server1 stop rc=0
+--- health with auth server (should need no auth):
+{"status":"ok","active_files":0,"memory_used_bytes":0,"heap_allocated_bytes":301862,"heap_peak_bytes":310156,"disk_mode":"Normal","console_enabled":false}
+=== F2-5 ILP write with operator (README step 4)
+{"written_points":2,"rejected":[]}
+--- write WITHOUT auth (should be 401):
+401
+=== F2-6 LAST query (README example)
+{"type":"last","timestamp":1765814460000,"value":132.4}
+=== F2-7 AVG 15m curve FILL(LINEAR) (README example)
+{"type":"curve","points":[{"bucket_ts":1765814400000,"count":2,"min":125.6,"max":132.4,"avg":129,"is_filled":false,"sum":258,"first":125.6,"last":132.4,"first_ts":1765814400000,"last_ts":1765814460000},{"bucket_ts":1765815300000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765816200000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765817100000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765818000000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765818900000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765819800000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765820700000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null},{"bucket_ts":1765821600000,"count":0,"min":129,"max":129,"avg":129,"is_filled":true,"sum":null,"first":null,"last":null,"first_ts":null,"last_ts":null}]}
+=== F2-8 INTEGRAL kWh (README example)
+{"type":"integral","kwh":2.15}
+=== F2-9 version/help claims
+rexdb-server 0.1.0
+version rc=0
+help rc=0
+=== F2-10 cleanup
+server2 stop rc=0
+F2_DONE
+[exit=0]

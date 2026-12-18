@@ -1,0 +1,142 @@
+{
+  "mode": "mixed",
+  "client_mode": "process",
+  "writers": 4,
+  "readers": 4,
+  "client_worker_terminated": 0,
+  "duration_sec": 30.221,
+  "write": {
+    "verified_written_rows": 5279000,
+    "total_points": 31674000,
+    "throughput_pts_per_sec": 1048074.3,
+    "errors": 0,
+    "rejected_items": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 52790,
+      "avg_ms": 1.925,
+      "p50_ms": 1.802,
+      "p95_ms": 3.142,
+      "p99_ms": 3.655,
+      "max_ms": 6.316
+    },
+    "frontier_ts_ms": 1765946880000,
+    "data_time_rate_x": 4383.69
+  },
+  "read": {
+    "qps": 7157.3,
+    "errors": 4,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 4,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 216303,
+      "avg_ms": 0.548,
+      "p50_ms": 0.258,
+      "p95_ms": 1.594,
+      "p99_ms": 2.21,
+      "max_ms": 13.855
+    },
+    "query_window": {
+      "mode": "sliding",
+      "span_ms": 86400000,
+      "end_ts_first": 1765814420000,
+      "end_ts_last": 1765946870000,
+      "end_ts_max": 1765946870000
+    },
+    "last": {
+      "count": 108154,
+      "qps": 3578.8,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 108154,
+        "avg_ms": 0.161,
+        "p50_ms": 0.153,
+        "p95_ms": 0.226,
+        "p99_ms": 0.373,
+        "max_ms": 2.056
+      }
+    },
+    "agg": {
+      "count": 108149,
+      "qps": 3578.6,
+      "errors": 4,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 4,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 108149,
+        "avg_ms": 0.936,
+        "p50_ms": 0.859,
+        "p95_ms": 1.866,
+        "p99_ms": 2.448,
+        "max_ms": 13.855
+      }
+    }
+  },
+  "failures": [
+    {
+      "ts_epoch_ms": 1797584294683,
+      "op": "read",
+      "category": "http_4xx",
+      "http_status": 400,
+      "exception": null,
+      "detail": "{\"error\":\"I/O error: No such file or directory (os error 2)\"}"
+    },
+    {
+      "ts_epoch_ms": 1797584294683,
+      "op": "read",
+      "category": "http_4xx",
+      "http_status": 400,
+      "exception": null,
+      "detail": "{\"error\":\"I/O error: No such file or directory (os error 2)\"}"
+    },
+    {
+      "ts_epoch_ms": 1797584294683,
+      "op": "read",
+      "category": "http_4xx",
+      "http_status": 400,
+      "exception": null,
+      "detail": "{\"error\":\"I/O error: No such file or directory (os error 2)\"}"
+    },
+    {
+      "ts_epoch_ms": 1797584294684,
+      "op": "read",
+      "category": "http_4xx",
+      "http_status": 400,
+      "exception": null,
+      "detail": "{\"error\":\"I/O error: No such file or directory (os error 2)\"}"
+    }
+  ],
+  "failures_total": 4,
+  "failures_truncated": false,
+  "metrics_after": null,
+  "files_target": null,
+  "stop_reason": "deadline",
+  "active_files_at_stop": null
+}
