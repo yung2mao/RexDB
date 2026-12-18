@@ -354,6 +354,7 @@ class KeepAliveClient:
         self.base_headers["Connection"] = "keep-alive" if keep_alive else "close"
         self.conn: Optional[http.client.HTTPConnection] = None
         self.last_exc: Optional[Exception] = None
+        self.last_retried: bool = False
 
     def _ensure_conn(self) -> http.client.HTTPConnection:
         if self.conn is None:
@@ -370,6 +371,7 @@ class KeepAliveClient:
         t0 = time.perf_counter()
         last_err: Optional[Exception] = None
         self.last_exc = None
+        self.last_retried = False
         for attempt in range(2):
             try:
                 conn = self._ensure_conn()
@@ -386,6 +388,7 @@ class KeepAliveClient:
             except Exception as exc:
                 last_err = exc
                 self.last_exc = exc
+                self.last_retried = True
                 self.close()
                 if attempt == 1:
                     break
