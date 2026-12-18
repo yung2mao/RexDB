@@ -19,7 +19,7 @@ use crate::compaction::{execute_compaction_task, plan_compactions, CompactionSta
 use crate::guard::{ClockSkewConfig, DiskGuard, DiskGuardConfig, DiskMode};
 use crate::manifest::{FileMeta, Manifest, VersionEdit};
 use crate::memtable::{ColumnDataPoint, ShardedMemTable};
-use crate::reader_cache::{ReaderCache, Version};
+use crate::reader_cache::{FileGuard, PendingUnlinks, ReaderCache, Version};
 use crate::tombstone::{Tombstone, TombstoneStore};
 use crate::ttl::{TtlPolicy, TtlReclaimStats};
 use crate::wal::{GroupCommitWal, WalStats, WalSyncMode};
@@ -71,6 +71,7 @@ struct FlushCore {
     manifest: Mutex<Manifest>,
     current_version: RwLock<Arc<Version>>,
     reader_cache: ReaderCache,
+    pending_unlinks: Arc<PendingUnlinks>,
     wal: GroupCommitWal,
     memtable: ShardedMemTable,
     /// Shared read-lock on concurrent writes (`wal + memtable`), brief exclusive write-lock
@@ -87,46 +88,67 @@ impl FlushCore {
     fn commit_version_edits_and_release_frozen(
         &self,
         edits: Vec<VersionEdit>,
-        retired: Vec<(u64, PathBuf)>,
         release_frozen_id: Option<u64>,
     ) -> Result<()> {
-        let new_files = {
+        // Hold `manifest` across the `current_version` swap so concurrent flushes and
+        // compactions ALWAYS publish versions in exact MANIFEST commit order (eliminating
+        // stale version overwrites that could lose flushed files or resurrect deleted ones).
+        let (old_ver, retired_guards) = {
             let mut m = self.manifest.lock().unwrap();
             m.commit_edits(edits)?;
-            m.state.files.clone()
-        };
 
-        let mut retired_paths = Vec::with_capacity(retired.len());
-        for (fid, path) in retired {
-            self.reader_cache.invalidate(fid);
-            retired_paths.push(path);
-        }
+            let mut cur = self.current_version.write().unwrap();
+            let mut new_files: BTreeMap<u64, Arc<FileGuard>> = BTreeMap::new();
+            for (&fid, meta) in &m.state.files {
+                if let Some(existing) = cur.files.get(&fid) {
+                    new_files.insert(fid, Arc::clone(existing));
+                } else {
+                    let full_path = self.rxf_root.join(&meta.rel_path);
+                    new_files.insert(
+                        fid,
+                        FileGuard::new(
+                            meta.clone(),
+                            full_path,
+                            Arc::clone(&self.pending_unlinks),
+                        ),
+                    );
+                }
+            }
 
-        let new_ver = Version::new(new_files);
-        let old_ver = {
+            let mut retired_guards = Vec::new();
+            for (&fid, guard) in &cur.files {
+                if !m.state.files.contains_key(&fid) {
+                    guard.mark_retired();
+                    retired_guards.push((fid, Arc::clone(guard)));
+                }
+            }
+
             // Atomically publish new Version AND remove the flushed FrozenMemTable under
             // the same `current_version` write-lock so concurrent readers taking a snapshot
             // under `current_version.read()` NEVER miss in-flight flushed rows (F1 fix).
-            let mut cur = self.current_version.write().unwrap();
+            let new_ver = Version::new(new_files);
             let old = std::mem::replace(&mut *cur, new_ver);
             if let Some(fid) = release_frozen_id {
                 self.memtable.release_frozen(fid);
             }
-            old
+            (old, retired_guards)
         };
-        if !retired_paths.is_empty() {
-            old_ver.retire_files(retired_paths);
+
+        // Invalidate retired files from ReaderCache AFTER `mark_retired()` and OUTSIDE
+        // manifest/version locks so in-flight `get_or_open()` calls cannot re-cache them.
+        for (fid, _) in &retired_guards {
+            self.reader_cache.invalidate(*fid);
         }
+        // Drop local references outside all locks: any retired file no longer pinned by
+        // an older live `Version` or active `PinnedReader` is unlinked here.
+        drop(retired_guards);
         drop(old_ver);
+        self.pending_unlinks.retry_all();
         Ok(())
     }
 
-    fn commit_version_edits(
-        &self,
-        edits: Vec<VersionEdit>,
-        retired: Vec<(u64, PathBuf)>,
-    ) -> Result<()> {
-        self.commit_version_edits_and_release_frozen(edits, retired, None)
+    fn commit_version_edits(&self, edits: Vec<VersionEdit>) -> Result<()> {
+        self.commit_version_edits_and_release_frozen(edits, None)
     }
 
     /// Atomically captures `(Arc<Version>, in-memory MemTable points)` under `current_version.read()`,
@@ -216,7 +238,7 @@ impl FlushCore {
             }
 
             edits.push(VersionEdit::AdvanceWalSeq(frozen_wal_seq));
-            self.commit_version_edits_and_release_frozen(edits.clone(), Vec::new(), Some(frozen.id))?;
+            self.commit_version_edits_and_release_frozen(edits.clone(), Some(frozen.id))?;
             Ok((edits, files_written))
         })();
 
@@ -283,7 +305,6 @@ impl RexEngine {
         let _orphans_removed = manifest.cleanup_orphan_files(&rxf_root)?;
         let flushed_wal_seq = manifest.state.flushed_wal_seq;
         let restored_ttl_policy = manifest.state.ttl_policy.clone();
-        let initial_version = Version::new(manifest.state.files.clone());
 
         // Step 3: Streaming memory-bounded Data WAL replay (never loads entire WAL into RAM)
         let memtable = ShardedMemTable::new(config.memtable_shards, Arc::clone(&memory_pool));
@@ -341,8 +362,12 @@ impl RexEngine {
             Ok(())
         })?;
 
-        let final_version = Version::new(manifest_for_replay.state.files.clone());
-        drop(initial_version);
+        let pending_unlinks = PendingUnlinks::new();
+        let final_version = Version::from_manifest_files(
+            &manifest_for_replay.state.files,
+            &rxf_root,
+            &pending_unlinks,
+        );
 
         let wal = GroupCommitWal::open(
             &wal_dir,
@@ -357,6 +382,7 @@ impl RexEngine {
             manifest: Mutex::new(manifest_for_replay),
             current_version: RwLock::new(final_version),
             reader_cache,
+            pending_unlinks,
             wal,
             memtable,
             write_freeze_lock: RwLock::new(()),
@@ -444,12 +470,8 @@ impl RexEngine {
         self.core.current_version()
     }
 
-    fn commit_version_edits(
-        &self,
-        edits: Vec<VersionEdit>,
-        retired: Vec<(u64, PathBuf)>,
-    ) -> Result<()> {
-        self.core.commit_version_edits(edits, retired)
+    fn commit_version_edits(&self, edits: Vec<VersionEdit>) -> Result<()> {
+        self.core.commit_version_edits(edits)
     }
 
     pub fn memory_pool(&self) -> &Arc<GlobalMemoryPool> {
@@ -541,22 +563,13 @@ impl RexEngine {
         // 3. Rewrite only those active `.rxf` files that actually contain `(device_id, col_id)`
         {
             let _cguard = self.compaction_lock.lock().unwrap();
-            let files_snapshot: Vec<FileMeta> = self
-                .core
-                .manifest
-                .lock()
-                .unwrap()
-                .state
-                .files
-                .values()
-                .cloned()
-                .collect();
+            let files_snapshot: Vec<Arc<FileGuard>> =
+                self.current_version().files.values().cloned().collect();
             let tombstones_snapshot = self.tombstones.lock().unwrap().all().to_vec();
 
             for f in files_snapshot {
-                let full_path = self.core.rxf_root.join(&f.rel_path);
                 let has_col = {
-                    let reader = self.core.reader_cache.get_or_open(f.file_id, &full_path)?;
+                    let reader = self.core.reader_cache.get_or_open(&f)?;
                     reader
                         .device_columns()
                         .into_iter()
@@ -566,9 +579,9 @@ impl RexEngine {
                     continue;
                 }
                 let task = CompactionTask {
-                    partition_id: f.partition_id,
+                    partition_id: f.meta.partition_id,
                     is_cross_space: false,
-                    input_files: vec![f.clone()],
+                    input_files: vec![f.meta.clone()],
                 };
                 let new_file_id = self.core.manifest.lock().unwrap().allocate_file_id();
                 let (new_meta_opt, _dropped, _) = execute_compaction_task(
@@ -588,8 +601,8 @@ impl RexEngine {
                 if let Some(meta) = new_meta_opt {
                     edits.push(VersionEdit::AddFile(meta));
                 }
-                edits.push(VersionEdit::RemoveFile(f.file_id));
-                self.commit_version_edits(edits, vec![(f.file_id, full_path)])?;
+                edits.push(VersionEdit::RemoveFile(f.meta.file_id));
+                self.commit_version_edits(edits)?;
             }
         }
 
@@ -1006,12 +1019,10 @@ impl RexEngine {
                 edits.push(VersionEdit::AddFile(meta));
                 stats.output_files += 1;
             }
-            let mut retired = Vec::with_capacity(task.input_files.len());
             for old in &task.input_files {
                 edits.push(VersionEdit::RemoveFile(old.file_id));
-                retired.push((old.file_id, self.core.rxf_root.join(&old.rel_path)));
             }
-            self.commit_version_edits(edits, retired)?;
+            self.commit_version_edits(edits)?;
 
             if task.is_cross_space {
                 stats.cross_compactions += 1;
@@ -1088,34 +1099,32 @@ impl RexEngine {
             .min()
             .unwrap_or(i64::MIN);
 
-        let files_snapshot = self.core.manifest.lock().unwrap().state.files.clone();
+        let files_snapshot: Vec<Arc<FileGuard>> =
+            self.current_version().files.values().cloned().collect();
         let tombstones_snapshot = self.tombstones.lock().unwrap().all().to_vec();
 
-        // Tier 1: Zero-IO whole-file drop (deferred unlink via Version refcount)
+        // Tier 1: Zero-IO whole-file drop (deferred unlink via per-file FileGuard refcount)
         let mut tier1_edits = Vec::new();
-        let mut tier1_retired = Vec::new();
         let mut tier2_candidates = Vec::new();
 
-        for f in files_snapshot.values() {
-            if f.max_time <= conservative_cutoff {
-                tier1_edits.push(VersionEdit::RemoveFile(f.file_id));
-                tier1_retired.push((f.file_id, self.core.rxf_root.join(&f.rel_path)));
+        for f in files_snapshot {
+            if f.meta.max_time <= conservative_cutoff {
+                tier1_edits.push(VersionEdit::RemoveFile(f.meta.file_id));
                 stats.files_dropped += 1;
-            } else if f.min_time <= max_cutoff {
-                tier2_candidates.push(f.clone());
+            } else if f.meta.min_time <= max_cutoff {
+                tier2_candidates.push(f);
             }
         }
 
         if !tier1_edits.is_empty() {
-            self.commit_version_edits(tier1_edits, tier1_retired)?;
+            self.commit_version_edits(tier1_edits)?;
         }
 
         // Tier 2: Rewrite partial-overlap files to physically strip expired rows
         for f in tier2_candidates {
             // Fast zero-decode pre-check: skip files that have no expired chunks or overlapping tombstones
             let has_work = {
-                let full_path = self.core.rxf_root.join(&f.rel_path);
-                match self.core.reader_cache.get_or_open(f.file_id, &full_path) {
+                match self.core.reader_cache.get_or_open(&f) {
                     Ok(reader) => reader.device_columns().into_iter().any(|(dev_id, col_id, _)| {
                         if let Some(st) = reader.chunk_statistics(dev_id, col_id) {
                             let expired = dev_cutoffs.get(&dev_id).is_some_and(|&c| st.min_t <= c);
@@ -1135,9 +1144,9 @@ impl RexEngine {
             }
 
             let task = CompactionTask {
-                partition_id: f.partition_id,
+                partition_id: f.meta.partition_id,
                 is_cross_space: false,
-                input_files: vec![f.clone()],
+                input_files: vec![f.meta.clone()],
             };
             let new_file_id = self.core.manifest.lock().unwrap().allocate_file_id();
             let (new_meta_opt, dropped, _) = execute_compaction_task(
@@ -1162,9 +1171,8 @@ impl RexEngine {
                 if let Some(meta) = new_meta_opt {
                     edits.push(VersionEdit::AddFile(meta));
                 }
-                edits.push(VersionEdit::RemoveFile(f.file_id));
-                let old_path = self.core.rxf_root.join(&f.rel_path);
-                self.commit_version_edits(edits, vec![(f.file_id, old_path)])?;
+                edits.push(VersionEdit::RemoveFile(f.meta.file_id));
+                self.commit_version_edits(edits)?;
                 stats.files_compacted += 1;
                 stats.rows_purged += dropped;
             } else if let Some(unused_meta) = new_meta_opt {
@@ -1239,23 +1247,22 @@ impl RexEngine {
         }
 
         let ver = self.current_version();
-        let mut files: Vec<&FileMeta> = ver.files.values().collect();
-        files.sort_by(|a, b| b.max_time.cmp(&a.max_time));
+        let mut files: Vec<&Arc<FileGuard>> = ver.files.values().collect();
+        files.sort_by(|a, b| b.meta.max_time.cmp(&a.meta.max_time));
 
         let mut best: Option<(Timestamp, f64)> = None;
         for f in files {
             if let Some(wm) = watermark {
-                if f.max_time <= wm {
+                if f.meta.max_time <= wm {
                     break;
                 }
             }
             if let Some((bt, _)) = best {
-                if f.max_time < bt {
+                if f.meta.max_time < bt {
                     break;
                 }
             }
-            let full_path = self.core.rxf_root.join(&f.rel_path);
-            let reader = self.core.reader_cache.get_or_open(f.file_id, &full_path)?;
+            let reader = self.core.reader_cache.get_or_open(f)?;
             if let Some((t, v)) = reader.read_last_value(device_id, col_id) {
                 if watermark.map_or(true, |wm| t > wm) {
                     match best {
@@ -1316,35 +1323,38 @@ impl RexEngine {
         let mut merged: BTreeMap<Timestamp, ColumnDataPoint> = BTreeMap::new();
 
         for f in ver.files.values() {
-            if f.max_time < eff_start || f.min_time > end_ts {
+            if f.meta.max_time < eff_start || f.meta.min_time > end_ts {
                 continue;
             }
-            let full_path = self.core.rxf_root.join(&f.rel_path);
-            let reader = self.core.reader_cache.get_or_open(f.file_id, &full_path)?;
-            if let Ok((ts_vec, col_data)) =
-                reader.read_device_range(device_id, col_id, eff_start, end_ts)
-            {
-                if col_data.data_type() != col_dt {
-                    continue;
-                }
-                let est_bytes = ts_vec.len().saturating_mul(8) + col_data.raw_byte_size();
-                if est_bytes > 0 {
-                    let res = self
-                        .memory_pool
-                        .try_reserve(MemoryPoolKind::QueryExecution, est_bytes)?;
-                    query_reservations.push(res);
-                }
-                for (i, ts) in ts_vec.into_iter().enumerate() {
-                    let pt = match &col_data {
-                        ColumnData::Bool(v) => ColumnDataPoint::Bool(v[i]),
-                        ColumnData::Int32(v) => ColumnDataPoint::Int32(v[i]),
-                        ColumnData::Int64(v) => ColumnDataPoint::Int64(v[i]),
-                        ColumnData::Float32(v) => ColumnDataPoint::Float32(v[i]),
-                        ColumnData::Float64(v) => ColumnDataPoint::Float64(v[i]),
-                        ColumnData::String(v) => ColumnDataPoint::String(v[i].clone()),
-                    };
-                    merged.insert(ts, pt);
-                }
+            let reader = self.core.reader_cache.get_or_open(f)?;
+            let (ts_vec, col_data) =
+                match reader.read_device_range(device_id, col_id, eff_start, end_ts) {
+                    Ok(v) => v,
+                    // File does not contain this (device, column) series — skip cleanly.
+                    Err(RexError::SchemaMismatch(_)) => continue,
+                    // Never swallow real I/O, checksum, or format errors.
+                    Err(e) => return Err(e),
+                };
+            if col_data.data_type() != col_dt {
+                continue;
+            }
+            let est_bytes = ts_vec.len().saturating_mul(8) + col_data.raw_byte_size();
+            if est_bytes > 0 {
+                let res = self
+                    .memory_pool
+                    .try_reserve(MemoryPoolKind::QueryExecution, est_bytes)?;
+                query_reservations.push(res);
+            }
+            for (i, ts) in ts_vec.into_iter().enumerate() {
+                let pt = match &col_data {
+                    ColumnData::Bool(v) => ColumnDataPoint::Bool(v[i]),
+                    ColumnData::Int32(v) => ColumnDataPoint::Int32(v[i]),
+                    ColumnData::Int64(v) => ColumnDataPoint::Int64(v[i]),
+                    ColumnData::Float32(v) => ColumnDataPoint::Float32(v[i]),
+                    ColumnData::Float64(v) => ColumnDataPoint::Float64(v[i]),
+                    ColumnData::String(v) => ColumnDataPoint::String(v[i].clone()),
+                };
+                merged.insert(ts, pt);
             }
         }
 
@@ -1446,11 +1456,10 @@ impl RexEngine {
         let mut dirty_base_buckets: BTreeSet<Timestamp> = BTreeSet::new();
 
         for f in ver.files.values() {
-            if f.max_time < start_ts || f.min_time > end_ts {
+            if f.meta.max_time < start_ts || f.meta.min_time > end_ts {
                 continue;
             }
-            let full_path = self.core.rxf_root.join(&f.rel_path);
-            let reader = self.core.reader_cache.get_or_open(f.file_id, &full_path)?;
+            let reader = self.core.reader_cache.get_or_open(f)?;
             let buckets = reader.read_rollup(
                 device_id,
                 col_id,
@@ -1475,6 +1484,7 @@ impl RexEngine {
                 }
             }
         }
+        drop(ver);
 
         for (ts, pt) in mem_pts {
             if let Some(val) = pt.as_f64() {
@@ -1555,7 +1565,7 @@ impl RexEngine {
     /// Returns a deterministic snapshot of all active `.rxf` files registered in `MANIFEST`.
     pub fn list_active_files(&self) -> Vec<FileMeta> {
         let ver = self.current_version();
-        let mut files: Vec<FileMeta> = ver.files.values().cloned().collect();
+        let mut files: Vec<FileMeta> = ver.files.values().map(|g| g.meta.clone()).collect();
         files.sort_by_key(|f| f.file_id);
         files
     }
@@ -1583,27 +1593,20 @@ impl RexEngine {
 
     /// Verifies every active `.rxf` file registered in `MANIFEST` by opening it
     /// and validating its Header, Footer CRC32, and IndexRegion CRC32.
+    /// Pins the live `Version` snapshot so concurrent compaction cannot unlink files mid-verify.
     pub fn verify_all_files(&self) -> Result<VerifyReport> {
-        let files: Vec<FileMeta> = self
-            .core
-            .manifest
-            .lock()
-            .unwrap()
-            .state
-            .files
-            .values()
-            .cloned()
-            .collect();
+        let ver = self.current_version();
         let mut report = VerifyReport {
-            total_files: files.len(),
+            total_files: ver.files.len(),
             ok_files: 0,
             corrupted_files: Vec::new(),
         };
-        for f in files {
-            let full_path = self.core.rxf_root.join(&f.rel_path);
-            match RxfReader::open(&full_path) {
+        for f in ver.files.values() {
+            match RxfReader::open(f.full_path()) {
                 Ok(_) => report.ok_files += 1,
-                Err(e) => report.corrupted_files.push((f.rel_path, e.to_string())),
+                Err(e) => report
+                    .corrupted_files
+                    .push((f.meta.rel_path.clone(), e.to_string())),
             }
         }
         Ok(report)
@@ -2710,5 +2713,445 @@ mod tests {
         assert_eq!(col2, ColumnData::String(vec!["hello".into()]));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f0_1_multi_version_chain_pins_retired_files_against_flush_plus_compaction() {
+        let dir = std::env::temp_dir().join("rexdb_f0_1_multi_version_pin");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, "root.st1.inv01").unwrap();
+
+        // Create V1 = {F1, F2}
+        for b in 0..2i64 {
+            let ts: Vec<i64> = (0..10).map(|i| base_ts + (b * 10 + i) * 5_000).collect();
+            let pw: Vec<f64> = (0..10).map(|i| (b * 10 + i) as f64).collect();
+            engine
+                .write_batch(
+                    "root.st1.inv01",
+                    ts,
+                    vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(vec![1.0; 10]))],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+        }
+        assert_eq!(engine.active_file_count(), 2);
+
+        // Pin V1 BEFORE a subsequent flush advances current_version to V2 (and clear cache so V1 must open from disk)
+        let v1 = engine.current_version();
+        let v1_paths: Vec<PathBuf> = v1.files.values().map(|g| g.full_path().to_path_buf()).collect();
+        assert_eq!(v1_paths.len(), 2);
+        engine.core.reader_cache.clear();
+
+        // Write + flush F3 -> advances current_version V1 -> V2 = {F1, F2, F3} (V2 has refcount 1!)
+        let ts3: Vec<i64> = (20..30).map(|i| base_ts + i * 5_000).collect();
+        let pw3: Vec<f64> = (20..30).map(|i| i as f64).collect();
+        engine
+            .write_batch(
+                "root.st1.inv01",
+                ts3,
+                vec![(0, ColumnData::Float64(pw3)), (1, ColumnData::Float64(vec![1.0; 10]))],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+        assert_eq!(engine.active_file_count(), 3);
+        let f3_path = engine
+            .current_version()
+            .files
+            .values()
+            .find(|g| !v1.files.contains_key(&g.file_id()))
+            .unwrap()
+            .full_path()
+            .to_path_buf();
+
+        // Compaction merges {F1, F2, F3} -> F4, publishing V3 and dropping V2 (refcount 1 -> 0).
+        // Previously V2::drop() immediately unlinked F1 and F2 even though V1 was still pinned!
+        let cstats = engine.compact().unwrap();
+        assert_eq!(cstats.inner_compactions, 1);
+        assert_eq!(cstats.input_files, 3);
+        assert_eq!(cstats.output_files, 1);
+        assert_eq!(engine.active_file_count(), 1);
+
+        // F3 was only in V2 (dropped) -> must already be unlinked.
+        assert!(!f3_path.exists(), "F3 (unpinned by V1) should already be unlinked");
+
+        // F1 & F2 are still pinned by V1 -> MUST still exist on disk and open cleanly with 0 ENOENT!
+        let dev_id = engine.catalog.read().unwrap().get_device("root.st1.inv01").unwrap().device_id;
+        let mut total_v1_rows = 0usize;
+        for f in v1.files.values() {
+            assert!(f.is_retired(), "V1 file {} should be marked retired", f.file_id());
+            assert!(
+                f.full_path().exists(),
+                "V1-pinned file {:?} was prematurely unlinked!",
+                f.full_path()
+            );
+            let reader = engine
+                .core
+                .reader_cache
+                .get_or_open(f)
+                .expect("opening V1-pinned retired file must not ENOENT");
+            let (ts, _) = reader
+                .read_device_range(dev_id, 0, base_ts, base_ts + 1_000_000)
+                .unwrap();
+            total_v1_rows += ts.len();
+        }
+        assert_eq!(total_v1_rows, 20);
+        // Retired files opened via V1 must NOT be re-inserted into ReaderCache.
+        assert_eq!(
+            engine.core.reader_cache.len(),
+            0,
+            "retired files must never be re-cached after invalidation"
+        );
+
+        // Dropping V1 releases the final FileGuard refs -> F1 and F2 are now immediately unlinked.
+        drop(v1);
+        for p in &v1_paths {
+            assert!(!p.exists(), "retired file {p:?} should be unlinked once V1 drops");
+        }
+
+        // Active compacted F4 remains completely intact and returns all 30 points.
+        let (ts_all, col_all) = engine
+            .query_range("root.st1.inv01", 0, base_ts, base_ts + 1_000_000)
+            .unwrap();
+        assert_eq!(ts_all.len(), 30);
+        if let ColumnData::Float64(vals) = col_all {
+            for i in 0..30 {
+                assert_eq!(vals[i], i as f64);
+            }
+        } else {
+            panic!("expected Float64");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f0_1_concurrent_reads_flush_compaction_and_verify_zero_enoent() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join("rexdb_f0_1_concurrent_rw_compact");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+        let dev = "root.st1.inv01";
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, dev).unwrap();
+
+        // Seed 100 committed baseline points across 5 segments
+        let baseline_count = 100usize;
+        for b in 0..5usize {
+            let start = b * 20;
+            let ts: Vec<i64> = (start..start + 20)
+                .map(|i| base_ts + (i as i64) * 5_000)
+                .collect();
+            let pw: Vec<f64> = (start..start + 20).map(|i| i as f64).collect();
+            let en: Vec<f64> = (start..start + 20).map(|i| 1000.0 + i as f64).collect();
+            engine
+                .write_batch(
+                    dev,
+                    ts,
+                    vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(en))],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let compactions_done = Arc::new(AtomicUsize::new(0));
+        let reads_done = Arc::new(AtomicUsize::new(0));
+        let writes_per_writer = 40usize;
+        let pts_per_write = 10usize;
+        let num_writers = 2usize;
+
+        let barrier = Arc::new(Barrier::new(num_writers + 6));
+        let mut handles = Vec::new();
+
+        // 2 writers continuously writing disjoint timestamp ranges + flushing frequently
+        for w in 0..num_writers {
+            let eng = Arc::clone(&engine);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                for step in 0..writes_per_writer {
+                    let base_idx = baseline_count + (step * num_writers + w) * pts_per_write;
+                    let ts: Vec<i64> = (base_idx..base_idx + pts_per_write)
+                        .map(|i| base_ts + (i as i64) * 5_000)
+                        .collect();
+                    let pw: Vec<f64> = (base_idx..base_idx + pts_per_write)
+                        .map(|i| i as f64)
+                        .collect();
+                    let en: Vec<f64> = (base_idx..base_idx + pts_per_write)
+                        .map(|i| 1000.0 + i as f64)
+                        .collect();
+                    eng.write_batch(
+                        dev,
+                        ts,
+                        vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(en))],
+                    )
+                    .unwrap();
+                    eng.flush().unwrap();
+                }
+            }));
+        }
+
+        // 1 compactor continuously compacting segments while flushes and reads race
+        {
+            let eng = Arc::clone(&engine);
+            let stop_f = Arc::clone(&stop);
+            let cdone = Arc::clone(&compactions_done);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                while !stop_f.load(Ordering::Relaxed) {
+                    let st = eng.compact().expect("compaction must not fail");
+                    if st.inner_compactions + st.cross_compactions > 0 {
+                        cdone.fetch_add(1, Ordering::Relaxed);
+                    }
+                    thread::yield_now();
+                }
+            }));
+        }
+
+        // 1 cache-churn thread periodically clearing ReaderCache to force fresh File::open on every read
+        {
+            let eng = Arc::clone(&engine);
+            let stop_f = Arc::clone(&stop);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                while !stop_f.load(Ordering::Relaxed) {
+                    eng.core.reader_cache.clear();
+                    thread::yield_now();
+                }
+            }));
+        }
+
+        // 4 concurrent readers exercising query_range, query_rollup, query_last, and verify_all_files
+        for r in 0..4usize {
+            let eng = Arc::clone(&engine);
+            let stop_f = Arc::clone(&stop);
+            let rdone = Arc::clone(&reads_done);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                let mut iter = 0usize;
+                while !stop_f.load(Ordering::Relaxed) {
+                    match (r + iter) % 4 {
+                        0 => {
+                            let (ts, col) = eng
+                                .query_range(dev, 0, base_ts, base_ts + 50_000_000)
+                                .expect("query_range must never ENOENT during compaction");
+                            assert!(
+                                ts.len() >= baseline_count,
+                                "missing baseline points: got {}",
+                                ts.len()
+                            );
+                            if let ColumnData::Float64(vals) = col {
+                                assert_eq!(ts.len(), vals.len());
+                                // Strictly monotonic timestamps and exact value consistency
+                                for i in 1..ts.len() {
+                                    assert!(ts[i] > ts[i - 1], "non-monotonic or duplicate ts");
+                                }
+                                for i in 0..baseline_count {
+                                    assert_eq!(ts[i], base_ts + (i as i64) * 5_000);
+                                    assert_eq!(vals[i], i as f64);
+                                }
+                            } else {
+                                panic!("expected Float64");
+                            }
+                        }
+                        1 => {
+                            let buckets = eng
+                                .query_rollup(
+                                    dev,
+                                    0,
+                                    RollupGranularity::OneMin,
+                                    base_ts,
+                                    base_ts + 50_000_000,
+                                )
+                                .expect("query_rollup must never ENOENT during compaction");
+                            let cnt: u64 = buckets.iter().map(|b| b.count).sum();
+                            assert!(
+                                cnt >= baseline_count as u64,
+                                "rollup missed points: cnt={cnt}"
+                            );
+                        }
+                        2 => {
+                            let last = eng
+                                .query_last(dev, 0)
+                                .expect("query_last must never ENOENT during compaction");
+                            assert!(last.is_some());
+                            let (lt, lv) = last.unwrap();
+                            assert!(lt >= base_ts + ((baseline_count - 1) as i64) * 5_000);
+                            assert!(lv >= (baseline_count - 1) as f64);
+                        }
+                        _ => {
+                            let rep = eng
+                                .verify_all_files()
+                                .expect("verify_all_files must not fail");
+                            assert!(
+                                rep.corrupted_files.is_empty(),
+                                "verify_all_files hit transient ENOENT/error: {:?}",
+                                rep.corrupted_files
+                            );
+                        }
+                    }
+                    rdone.fetch_add(1, Ordering::Relaxed);
+                    iter += 1;
+                }
+            }));
+        }
+
+        // Wait for writers to finish, then signal readers/compactor/churner to stop
+        let writer_handles: Vec<_> = handles.drain(0..num_writers).collect();
+        for h in writer_handles {
+            h.join().unwrap();
+        }
+        stop.store(true, Ordering::Relaxed);
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        assert!(
+            compactions_done.load(Ordering::Relaxed) >= 1,
+            "expected at least one compaction to run concurrently"
+        );
+        assert!(
+            reads_done.load(Ordering::Relaxed) >= 20,
+            "expected concurrent reads to execute"
+        );
+
+        // Final consistency check: all baseline + written points present with zero loss or corruption
+        engine.flush().unwrap();
+        engine.compact().unwrap();
+        let expected_total = baseline_count + num_writers * writes_per_writer * pts_per_write;
+        let (ts_final, col_final) = engine
+            .query_range(dev, 0, base_ts, base_ts + 50_000_000)
+            .unwrap();
+        assert_eq!(ts_final.len(), expected_total);
+        if let ColumnData::Float64(vals) = col_final {
+            for i in 0..expected_total {
+                assert_eq!(ts_final[i], base_ts + (i as i64) * 5_000);
+                assert_eq!(vals[i], i as f64);
+            }
+        } else {
+            panic!("expected Float64");
+        }
+
+        // Verify zero leaked retired `.rxf` files remain on disk
+        let active_paths: BTreeSet<PathBuf> = engine
+            .list_active_files()
+            .into_iter()
+            .map(|f| engine.core.rxf_root.join(&f.rel_path))
+            .collect();
+        let mut disk_rxf_paths = BTreeSet::new();
+        fn collect_rxf(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    collect_rxf(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rxf") {
+                    out.insert(p);
+                }
+            }
+        }
+        collect_rxf(&engine.core.rxf_root, &mut disk_rxf_paths);
+        assert_eq!(
+            disk_rxf_paths, active_paths,
+            "retired .rxf files leaked on disk"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f0_1_real_io_and_corruption_errors_not_swallowed() {
+        let dir = std::env::temp_dir().join("rexdb_f0_1_real_io_err");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+        let dev = "root.st1.inv01";
+
+        // Case 1: Active `.rxf` deleted externally (real OS ENOENT, NOT compaction) must surface as RexError::Io
+        let active_path = {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, dev).unwrap();
+            let ts: Vec<i64> = (0..10).map(|i| base_ts + i * 5_000).collect();
+            engine
+                .write_batch(
+                    dev,
+                    ts,
+                    vec![
+                        (0, ColumnData::Float64(vec![12.5; 10])),
+                        (1, ColumnData::Float64(vec![100.0; 10])),
+                    ],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            let meta = engine.list_active_files().pop().unwrap();
+            engine.core.rxf_root.join(&meta.rel_path)
+        };
+
+        // Reopen with cold caches, then externally delete the active `.rxf` file
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        fs::remove_file(&active_path).unwrap();
+
+        match engine.query_range(dev, 0, base_ts, base_ts + 100_000) {
+            Err(RexError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("expected RexError::Io(NotFound) from query_range, got {other:?}"),
+        }
+        match engine.query_rollup(dev, 0, RollupGranularity::OneMin, base_ts, base_ts + 100_000) {
+            Err(RexError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("expected RexError::Io(NotFound) from query_rollup, got {other:?}"),
+        }
+        match engine.query_last(dev, 0) {
+            Err(RexError::Io(e)) => assert_eq!(e.kind(), std::io::ErrorKind::NotFound),
+            other => panic!("expected RexError::Io(NotFound) from query_last, got {other:?}"),
+        }
+        drop(engine);
+
+        // Case 2: Corrupted DataRegion page (valid header/footer/index, bad data page CRC)
+        // must propagate ChecksumMismatch from query_range instead of silently returning empty rows
+        let dir2 = std::env::temp_dir().join("rexdb_f0_1_real_corrupt_page");
+        let _ = fs::remove_dir_all(&dir2);
+        let corrupt_path = {
+            let eng2 = RexEngine::open(&dir2, EngineConfig::default()).unwrap();
+            let tpl = eng2.register_template("pv", test_template_cols()).unwrap();
+            eng2.register_device(1, tpl, dev).unwrap();
+            let ts: Vec<i64> = (0..10).map(|i| base_ts + i * 5_000).collect();
+            eng2.write_batch(
+                dev,
+                ts,
+                vec![
+                    (0, ColumnData::Float64(vec![42.0; 10])),
+                    (1, ColumnData::Float64(vec![100.0; 10])),
+                ],
+            )
+            .unwrap();
+            eng2.flush().unwrap();
+            let meta = eng2.list_active_files().pop().unwrap();
+            eng2.core.rxf_root.join(&meta.rel_path)
+        };
+        // Flip a byte inside DataRegion (offset 16 = first page header/payload area; byte 16+16+PAGE_STATS_SIZE+1)
+        let mut raw = fs::read(&corrupt_path).unwrap();
+        let data_payload_off = 16 + 16 + 64;
+        assert!(raw.len() > data_payload_off + 1);
+        raw[data_payload_off] ^= 0xFF;
+        fs::write(&corrupt_path, raw).unwrap();
+
+        let eng2 = RexEngine::open(&dir2, EngineConfig::default()).unwrap();
+        match eng2.query_range(dev, 0, base_ts, base_ts + 100_000) {
+            Err(RexError::ChecksumMismatch { .. } | RexError::InvalidFormat(_)) => {}
+            other => panic!(
+                "expected ChecksumMismatch/InvalidFormat from corrupted page, got {other:?}"
+            ),
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }
