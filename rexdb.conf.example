@@ -1,16 +1,20 @@
 # RexDB Server Configuration Example
 # Usage: rexdb-server --config rexdb.conf
-# Precedence: CLI flags > config file > environment variables > built-in defaults
+# Precedence: CLI flags > config file > environment variable (REXDB_CONSOLE only) > built-in defaults
 
+# With systemd, change data_dir to an absolute path (/var/lib/rexdb);
+# otherwise it resolves to a subdirectory under WorkingDirectory.
 data_dir = ./rexdb_data
 bind = 127.0.0.1:6655
 max_memory_mb = 256
 
 # Security & Rate Limiting
 auth = false
+# Leave max_rps_per_tenant commented out to disable rate limiting; do not set it to 0
 # max_rps_per_tenant = 100
 
 # Built-in Web Console (disabled by default for minimal attack surface)
+# Note: leaving console = false uncommented overrides REXDB_CONSOLE=1 (comment it out to use the env var)
 console = false
 
 # Background Maintenance Schedulers (set 0 to disable)
