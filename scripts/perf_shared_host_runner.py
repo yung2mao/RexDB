@@ -1715,7 +1715,7 @@ def write_summary(
         "host_ncpu": read_ncpu(),
         "complete": complete,
         "trials_done": len(trials),
-        "trials_planned": args.rounds * 2,
+        "trials_planned": getattr(args, "_trials_planned", None) or args.rounds * 2,
         "trials": trials,
         "all": {
             l_a: aggregate_label(trials_a, metric_keys, only_clean=False),
@@ -1748,7 +1748,14 @@ def run_all_trials(
     the run stops cleanly, keeps the interrupted trial's partial JSON, writes a
     final summary with an `interrupted` marker, and the caller exits non-zero.
     """
-    labels = (arms[0][0], arms[1][0])
+    # --arms may filter to a single arm (E5 groups B/C run process-mode only):
+    # the summary writers unpack exactly two labels, so repeat the one label
+    # (its column pair and diff then describe the same arm -- cosmetic only).
+    if len(arms) == 2:
+        labels = (arms[0][0], arms[1][0])
+    else:
+        labels = (arms[0][0], arms[0][0])
+        args._trials_planned = len(arms) * args.rounds
     schedule = [(r, arm) for r in range(1, args.rounds + 1) for arm in arms]
     trials: List[dict] = []
     interrupted_info: Optional[dict] = None
@@ -1839,6 +1846,11 @@ def main() -> None:
                         help="dual-media = /dev/shm vs real disk; ab-bins = two server "
                              "binaries; shm-only = single memory-disk dir, thread-mode vs "
                              "process-mode client comparison (suite b4 only, E5 group A)")
+    parser.add_argument("--arms", default=None,
+                        help="Comma-separated arm-label substrings to keep (default: all arms). "
+                             "E.g. '--arms shm-process' runs only the process-mode arm of shm-only "
+                             "mode (E5 groups B/C, which compare write concurrency / file tiers in "
+                             "process mode and do not need the thread arm).")
     parser.add_argument("--rounds", type=int, default=5, help="Interleaved rounds per arm (recommended 5..7)")
     parser.add_argument("--out-dir", required=True, help="Directory for raw JSONs, summary.json, and summary.md")
 
@@ -1934,6 +1946,13 @@ def main() -> None:
             ("shm-thread", args.server_bin, args.shm_dir, list(base_extra), "thread"),
             ("shm-process", args.server_bin, args.shm_dir, list(base_extra), "process"),
         ]
+
+    if args.arms:
+        wanted = [s.strip() for s in args.arms.split(",") if s.strip()]
+        arms = [a for a in arms if any(w in a[0] for w in wanted)]
+        if not arms:
+            raise SystemExit(f"--arms {args.arms!r} matched no arm labels")
+        print(f"[arms] filtered to: {[a[0] for a in arms]}", flush=True)
 
     trials, interrupted, error, md_text = run_all_trials(args, arms)
 
