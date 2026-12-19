@@ -1,0 +1,38 @@
+{
+  "mode": "ingest",
+  "multiprocess": true,
+  "clients": 8,
+  "devices": 100,
+  "batch_rows": 200,
+  "fields": 6,
+  "total_batches": 4000,
+  "keep_alive": true,
+  "elapsed_sec": 2.395,
+  "expected_rows": 800000,
+  "verified_written_rows": 800000,
+  "total_points": 4800000,
+  "errors": 0,
+  "rejected_items": 0,
+  "throughput_pts_per_sec": 2004178.8,
+  "throughput_req_per_sec": 1670.1,
+  "latency": {
+    "count": 4000,
+    "avg_ms": 3.977,
+    "p50_ms": 3.899,
+    "p95_ms": 6.617,
+    "p99_ms": 8.267,
+    "max_ms": 31.48
+  },
+  "failure_counts": {
+    "timeout": 0,
+    "conn_reset": 0,
+    "conn_refused": 0,
+    "http_4xx": 0,
+    "http_5xx": 0,
+    "other": 0
+  },
+  "failures": [],
+  "failures_total": 0,
+  "failures_truncated": false,
+  "metrics_after": null
+}

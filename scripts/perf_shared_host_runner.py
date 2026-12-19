@@ -45,7 +45,7 @@ Server-process CPU sampling (record-only; NEVER affects CLEAN/DIRTY verdicts):
   load_delta, integrity errors/rejected) and their thresholds are unchanged.
 
 active_files sampling (record-only; NEVER affects CLEAN/DIRTY):
-  On the same 1-second cadence the runner polls GET /api/v1/metrics for
+  On the same 1-second cadence the runner polls GET /health for
   `active_files` during the trial window and stores the per-second series plus
   first/last/min/max under the trial's `noise.active_files`. A failed metrics
   request only increments `noise.active_files.sample_errors`; it never fails the
@@ -688,10 +688,10 @@ class ServerCpuSampler:
 
 
 class ActiveFilesSampler:
-    """Per-second GET /api/v1/metrics poller collecting `active_files` (record-only).
+    """Per-second GET /health poller collecting `active_files` (record-only).
 
     Runs on the same 1-second cadence as ServerCpuSampler, inside the trial
-    window only. A failed or non-200 metrics request only increments
+    window only. A failed or non-200 health request only increments
     `sample_errors` -- it never fails the trial and never affects CLEAN/DIRTY.
     The per-second series is returned verbatim in `series` so raw data survives
     in the per-round record; `metrics_after` handling is untouched.
@@ -713,7 +713,7 @@ class ActiveFilesSampler:
     def _fetch_active_files(self) -> Optional[int]:
         try:
             conn = http.client.HTTPConnection(self.host, self.port, timeout=2.0)
-            conn.request("GET", "/api/v1/metrics")
+            conn.request("GET", "/health")
             resp = conn.getresponse()
             data = resp.read()
             conn.close()
@@ -1630,7 +1630,7 @@ def render_markdown(
         "归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。"
     )
     lines.append(
-        "- `noise.active_files`：试验窗口内每秒请求一次 `GET /api/v1/metrics` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。"
+        "- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。"
         "字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；"
         "逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。"
     )
@@ -1715,7 +1715,7 @@ def write_summary(
         "host_ncpu": read_ncpu(),
         "complete": complete,
         "trials_done": len(trials),
-        "trials_planned": args.rounds * 2,
+        "trials_planned": getattr(args, "_trials_planned", None) or args.rounds * 2,
         "trials": trials,
         "all": {
             l_a: aggregate_label(trials_a, metric_keys, only_clean=False),
@@ -1748,7 +1748,14 @@ def run_all_trials(
     the run stops cleanly, keeps the interrupted trial's partial JSON, writes a
     final summary with an `interrupted` marker, and the caller exits non-zero.
     """
-    labels = (arms[0][0], arms[1][0])
+    # --arms may filter to a single arm (E5 groups B/C run process-mode only):
+    # the summary writers unpack exactly two labels, so repeat the one label
+    # (its column pair and diff then describe the same arm -- cosmetic only).
+    if len(arms) == 2:
+        labels = (arms[0][0], arms[1][0])
+    else:
+        labels = (arms[0][0], arms[0][0])
+        args._trials_planned = len(arms) * args.rounds
     schedule = [(r, arm) for r in range(1, args.rounds + 1) for arm in arms]
     trials: List[dict] = []
     interrupted_info: Optional[dict] = None
@@ -1839,6 +1846,11 @@ def main() -> None:
                         help="dual-media = /dev/shm vs real disk; ab-bins = two server "
                              "binaries; shm-only = single memory-disk dir, thread-mode vs "
                              "process-mode client comparison (suite b4 only, E5 group A)")
+    parser.add_argument("--arms", default=None,
+                        help="Comma-separated arm-label substrings to keep (default: all arms). "
+                             "E.g. '--arms shm-process' runs only the process-mode arm of shm-only "
+                             "mode (E5 groups B/C, which compare write concurrency / file tiers in "
+                             "process mode and do not need the thread arm).")
     parser.add_argument("--rounds", type=int, default=5, help="Interleaved rounds per arm (recommended 5..7)")
     parser.add_argument("--out-dir", required=True, help="Directory for raw JSONs, summary.json, and summary.md")
 
@@ -1934,6 +1946,13 @@ def main() -> None:
             ("shm-thread", args.server_bin, args.shm_dir, list(base_extra), "thread"),
             ("shm-process", args.server_bin, args.shm_dir, list(base_extra), "process"),
         ]
+
+    if args.arms:
+        wanted = [s.strip() for s in args.arms.split(",") if s.strip()]
+        arms = [a for a in arms if any(w in a[0] for w in wanted)]
+        if not arms:
+            raise SystemExit(f"--arms {args.arms!r} matched no arm labels")
+        print(f"[arms] filtered to: {[a[0] for a in arms]}", flush=True)
 
     trials, interrupted, error, md_text = run_all_trials(args, arms)
 

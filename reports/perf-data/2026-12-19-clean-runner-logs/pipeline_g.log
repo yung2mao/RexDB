@@ -1,0 +1,1289 @@
+    Finished `release` profile [optimized] target(s) in 12.66s
+RELEASE_SHA256: 88866e204743584c65487f6806b1720b42f25d34f85e3c0d183730f5d0adf915  target/release/rexdb-server
+=== E4 docker probe
+NO_REXDB_IMAGE
+E4_PULL_RC=124
+E4_SKIP_PULL_STALLED
+=== E1 B2 dual-media x7
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+
+=== Round 1 [shm] port=41155 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:41155 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r01/shm: metrics={'throughput_pts_per_sec': 2004178.8, 'p50_ms': 3.899, 'p95_ms': 6.617, 'p99_ms': 8.267, 'max_ms': 31.48, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=0.12->0.11 VmHWM=56.17MiB srv_cpu_avg=342.14% max=342.14%
+
+=== Round 1 [disk] port=48776 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:48776 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r01/disk: metrics={'throughput_pts_per_sec': 1639083.2, 'p50_ms': 4.81, 'p95_ms': 7.332, 'p99_ms': 16.529, 'max_ms': 29.169, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=0.11->0.33 VmHWM=55.62MiB srv_cpu_avg=251.2% max=255.25%
+
+=== Round 2 [shm] port=56842 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:56842 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r02/shm: metrics={'throughput_pts_per_sec': 2011235.5, 'p50_ms': 3.789, 'p95_ms': 6.588, 'p99_ms': 8.285, 'max_ms': 27.819, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=0.33->0.6 VmHWM=55.8MiB srv_cpu_avg=335.6% max=335.6%
+
+=== Round 2 [disk] port=53621 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:53621 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r02/disk: metrics={'throughput_pts_per_sec': 1586354.2, 'p50_ms': 4.919, 'p95_ms': 8.548, 'p99_ms': 16.349, 'max_ms': 29.131, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=0.6->0.79 VmHWM=58.77MiB srv_cpu_avg=248.93% max=256.6%
+
+=== Round 3 [shm] port=35777 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:35777 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r03/shm: metrics={'throughput_pts_per_sec': 1982027.5, 'p50_ms': 4.044, 'p95_ms': 6.553, 'p99_ms': 8.096, 'max_ms': 28.809, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=0.79->0.83 VmHWM=59.86MiB srv_cpu_avg=339.71% max=339.71%
+
+=== Round 3 [disk] port=34529 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:34529 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r03/disk: metrics={'throughput_pts_per_sec': 1801815.5, 'p50_ms': 4.207, 'p95_ms': 7.084, 'p99_ms': 14.014, 'max_ms': 30.8, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=0.83->0.76 VmHWM=55.65MiB srv_cpu_avg=228.9% max=228.9%
+
+=== Round 4 [shm] port=41042 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:41042 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r04/shm: metrics={'throughput_pts_per_sec': 2030582.2, 'p50_ms': 3.814, 'p95_ms': 6.634, 'p99_ms': 8.429, 'max_ms': 27.246, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=0.76->1.05 VmHWM=57.03MiB srv_cpu_avg=338.72% max=338.72%
+
+=== Round 4 [disk] port=48331 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:48331 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r04/disk: metrics={'throughput_pts_per_sec': 1635728.7, 'p50_ms': 4.764, 'p95_ms': 7.644, 'p99_ms': 16.007, 'max_ms': 29.954, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=1.05->0.97 VmHWM=57.02MiB srv_cpu_avg=246.91% max=251.6%
+
+=== Round 5 [shm] port=45944 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:45944 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r05/shm: metrics={'throughput_pts_per_sec': 1989934.7, 'p50_ms': 3.956, 'p95_ms': 6.41, 'p99_ms': 7.843, 'max_ms': 27.576, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=0.97->0.89 VmHWM=58.02MiB srv_cpu_avg=342.66% max=342.66%
+
+=== Round 5 [disk] port=46819 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:46819 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r05/disk: metrics={'throughput_pts_per_sec': 1851647.1, 'p50_ms': 4.124, 'p95_ms': 6.699, 'p99_ms': 15.047, 'max_ms': 25.783, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=0.89->1.57 VmHWM=55.48MiB srv_cpu_avg=245.76% max=245.76%
+
+=== Round 6 [shm] port=34763 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:34763 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r06/shm: metrics={'throughput_pts_per_sec': 2424782.5, 'p50_ms': 3.12, 'p95_ms': 5.467, 'p99_ms': 6.853, 'max_ms': 23.764, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=1.57->1.44 VmHWM=57.41MiB srv_cpu_avg=333.31% max=333.31%
+
+=== Round 6 [disk] port=41509 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:41509 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r06/disk: metrics={'throughput_pts_per_sec': 1773975.2, 'p50_ms': 4.3, 'p95_ms': 7.234, 'p99_ms': 15.647, 'max_ms': 24.512, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=1.44->1.3 VmHWM=55.27MiB srv_cpu_avg=237.96% max=237.96%
+
+=== Round 7 [shm] port=47830 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:47830 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r07/shm: metrics={'throughput_pts_per_sec': 2335707.9, 'p50_ms': 3.222, 'p95_ms': 5.695, 'p99_ms': 7.421, 'max_ms': 24.6, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=1.3->1.74 VmHWM=55.59MiB srv_cpu_avg=336.6% max=336.6%
+
+=== Round 7 [disk] port=39556 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:39556 --max-memory-mb 256 --compact-interval-secs 30
+Result [CLEAN] r07/disk: metrics={'throughput_pts_per_sec': 1784065.5, 'p50_ms': 4.163, 'p95_ms': 7.737, 'p99_ms': 15.873, 'max_ms': 32.674, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=1.74->1.68 VmHWM=58.36MiB srv_cpu_avg=243.58% max=243.58%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B2 / dual-media）
+
+> 试验进度：14/14 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b2` / `dual-media`（交错顺序 `shm -> disk` × 7 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 吞吐 (pts/s) | P50 (ms) | P95 (ms) | P99 (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---|---:|---|
+| 1 | `shm` | 2,004,178.8 | 3.90 | 6.62 | 8.27 | 0.0 | 0.12→0.11 | 56.17 | CLEAN |
+| 1 | `disk` | 1,639,083.2 | 4.81 | 7.33 | 16.53 | 2.0 | 0.11→0.33 | 55.62 | CLEAN |
+| 2 | `shm` | 2,011,235.5 | 3.79 | 6.59 | 8.29 | 0.0 | 0.33→0.6 | 55.8 | CLEAN |
+| 2 | `disk` | 1,586,354.2 | 4.92 | 8.55 | 16.35 | 2.0 | 0.6→0.79 | 58.77 | CLEAN |
+| 3 | `shm` | 1,982,027.5 | 4.04 | 6.55 | 8.10 | 0.0 | 0.79→0.83 | 59.86 | CLEAN |
+| 3 | `disk` | 1,801,815.5 | 4.21 | 7.08 | 14.01 | 2.0 | 0.83→0.76 | 55.65 | CLEAN |
+| 4 | `shm` | 2,030,582.2 | 3.81 | 6.63 | 8.43 | 0.0 | 0.76→1.05 | 57.03 | CLEAN |
+| 4 | `disk` | 1,635,728.7 | 4.76 | 7.64 | 16.01 | 2.0 | 1.05→0.97 | 57.02 | CLEAN |
+| 5 | `shm` | 1,989,934.7 | 3.96 | 6.41 | 7.84 | 0.0 | 0.97→0.89 | 58.02 | CLEAN |
+| 5 | `disk` | 1,851,647.1 | 4.12 | 6.70 | 15.05 | 2.0 | 0.89→1.57 | 55.48 | CLEAN |
+| 6 | `shm` | 2,424,782.5 | 3.12 | 5.47 | 6.85 | 0.0 | 1.57→1.44 | 57.41 | CLEAN |
+| 6 | `disk` | 1,773,975.2 | 4.30 | 7.23 | 15.65 | 2.0 | 1.44→1.3 | 55.27 | CLEAN |
+| 7 | `shm` | 2,335,707.9 | 3.22 | 5.70 | 7.42 | 0.0 | 1.3→1.74 | 55.59 | CLEAN |
+| 7 | `disk` | 1,784,065.5 | 4.16 | 7.74 | 15.87 | 2.0 | 1.74→1.68 | 58.36 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm` Median (IQR) | `disk` Median (IQR) | 差值 (`disk - shm`) |
+|---|---:|---:|---:|
+| `throughput_pts_per_sec` | 2,011,235.500 (186,088.300) | 1,773,975.200 (155,534.550) | -237,260.300 |
+| `p50_ms` | 3.814 (0.422) | 4.300 (0.602) | +0.486 |
+| `p95_ms` | 6.553 (0.550) | 7.332 (0.532) | +0.779 |
+| `p99_ms` | 8.096 (0.644) | 15.873 (0.831) | +7.777 |
+
+> CLEAN 样本数：`shm` = 7/7，`disk` = 7/7。
+> **双介质归因解读**：`shm` 反映纯引擎 + HTTP 协议栈开销，`disk - shm` 量化共享物理盘 `fsync`/I/O 噪声贡献。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /api/v1/metrics` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm` | 1 | rexdb-flusher:18.9/18.9(x1); rexdb-http-work:317.27/317.27(x64); rexdb-wal-commi:2.98/2.98(x1) | 13877(main):0/0; 13880:0/0; 13945:0/0 |
+| 1 | `disk` | 2 | rexdb-flusher:12.41/12.96(x1); rexdb-http-work:229.88/231.5(x64); rexdb-wal-commi:6.46/6.98(x1) | 14112(main):0/0; 14115:0/0; 14180:0/0 |
+| 2 | `shm` | 1 | rexdb-flusher:15.79/15.79(x1); rexdb-http-work:316.85/316.85(x64); rexdb-wal-commi:3.95/3.95(x1) | 14273(main):0/0; 14276:0/0; 14341:0/0 |
+| 2 | `disk` | 2 | rexdb-flusher:11.95/12.93(x1); rexdb-http-work:230.01/236.71(x64); rexdb-wal-commi:6.47/6.98(x1) | 14402(main):0/0; 14405:0/0; 14470:0/0 |
+| 3 | `shm` | 1 | rexdb-flusher:15.71/15.71(x1); rexdb-http-work:314.19/314.19(x64); rexdb-wal-commi:2.95/2.95(x1) | 14670(main):0/0; 14673:0/0; 14738:0/0 |
+| 3 | `disk` | 1 | rexdb-flusher:17.68/17.68(x1); rexdb-http-work:204.32/204.32(x64); rexdb-wal-commi:6.88/6.88(x1) | 15351(main):0/0; 15354:0/0; 15419:0/0 |
+| 4 | `shm` | 1 | rexdb-flusher:14.73/14.73(x1); rexdb-http-work:317.11/317.11(x64); rexdb-wal-commi:2.95/2.95(x1) | 16218(main):0/0; 16221:0/0; 16286:0/0 |
+| 4 | `disk` | 2 | rexdb-flusher:12.43/12.96(x1); rexdb-http-work:226.54/236.77(x64); rexdb-wal-commi:6.46/6.98(x1) | 17061(main):0/0; 17064:0/0; 17129:0/0 |
+| 5 | `shm` | 1 | rexdb-flusher:19.75/19.75(x1); rexdb-http-work:317.98/317.98(x64); rexdb-wal-commi:2.96/2.96(x1) | 17846(main):0/0; 17854:0/0; 17919:0/0 |
+| 5 | `disk` | 1 | rexdb-flusher:18.68/18.68(x1); rexdb-http-work:218.22/218.22(x64); rexdb-wal-commi:6.88/6.88(x1) | 17968(main):0/0; 17971:0/0; 18036:0/0 |
+| 6 | `shm` | 1 | rexdb-flusher:16.81/16.81(x1); rexdb-http-work:311.53/311.53(x64); rexdb-wal-commi:3.96/3.96(x1) | 18154(main):0/0; 18157:0/0; 18222:0/0 |
+| 6 | `disk` | 1 | rexdb-flusher:11.9/11.9(x1); rexdb-http-work:217.13/217.13(x64); rexdb-wal-commi:5.95/5.95(x1) | 18371(main):0/0; 18374:0/0; 18439:0/0 |
+| 7 | `shm` | 1 | rexdb-flusher:13.82/13.82(x1); rexdb-http-work:319.81/319.81(x64); rexdb-wal-commi:3.95/3.95(x1) | 18585(main):0/0; 18588:0/0; 18653:0/0 |
+| 7 | `disk` | 1 | rexdb-flusher:14.73/14.73(x1); rexdb-http-work:220/220(x64); rexdb-wal-commi:6.88/6.88(x1) | 18712(main):0/0; 18715:0/0; 18780:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm` | 0 | 2 | None/None | None/None |
+| 1 | `disk` | 0 | 3 | None/None | None/None |
+| 2 | `shm` | 0 | 2 | None/None | None/None |
+| 2 | `disk` | 0 | 3 | None/None | None/None |
+| 3 | `shm` | 0 | 2 | None/None | None/None |
+| 3 | `disk` | 0 | 2 | None/None | None/None |
+| 4 | `shm` | 0 | 2 | None/None | None/None |
+| 4 | `disk` | 0 | 3 | None/None | None/None |
+| 5 | `shm` | 0 | 2 | None/None | None/None |
+| 5 | `disk` | 0 | 2 | None/None | None/None |
+| 6 | `shm` | 0 | 2 | None/None | None/None |
+| 6 | `disk` | 0 | 2 | None/None | None/None |
+| 7 | `shm` | 0 | 2 | None/None | None/None |
+| 7 | `disk` | 0 | 2 | None/None | None/None |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm` | 1 | 342.14 | 342.14 | 342.14 | 3.421/3.421 | 0:84.16/84.16; 1:83.84/83.84; 2:83/83; 3:88.89/88.89 |
+| 1 | `disk` | 2 | 251.2 | 254.85 | 255.25 | 2.512/2.553 | 0:63.12/64; 1:60.11/60.61; 2:62.86/63.73; 3:66.16/66.33 |
+| 2 | `shm` | 1 | 335.6 | 335.6 | 335.6 | 3.356/3.356 | 0:84.16/84.16; 1:80.2/80.2; 2:82.18/82.18; 3:88/88 |
+| 2 | `disk` | 2 | 248.93 | 255.83 | 256.6 | 2.489/2.566 | 0:65.31/66.34; 1:60.58/63; 2:57.5/59; 3:65.81/68.63 |
+| 3 | `shm` | 1 | 339.71 | 339.71 | 339.71 | 3.397/3.397 | 0:83.33/83.33; 1:84/84; 2:85.29/85.29; 3:87.38/87.38 |
+| 3 | `disk` | 1 | 228.9 | 228.9 | 228.9 | 2.289/2.289 | 0:61.39/61.39; 1:53.06/53.06; 2:52.04/52.04; 3:66.67/66.67 |
+| 4 | `shm` | 1 | 338.72 | 338.72 | 338.72 | 3.387/3.387 | 0:84.16/84.16; 1:82.65/82.65; 2:83.17/83.17; 3:89.22/89.22 |
+| 4 | `disk` | 2 | 246.91 | 251.13 | 251.6 | 2.469/2.516 | 0:63.19/64; 1:59.52/61.62; 2:60/62; 3:67.5/67.68 |
+| 5 | `shm` | 1 | 342.66 | 342.66 | 342.66 | 3.427/3.427 | 0:85.29/85.29; 1:84.31/84.31; 2:85/85; 3:87.25/87.25 |
+| 5 | `disk` | 1 | 245.76 | 245.76 | 245.76 | 2.458/2.458 | 0:61.62/61.62; 1:60.61/60.61; 2:58.59/58.59; 3:62.24/62.24 |
+| 6 | `shm` | 1 | 333.31 | 333.31 | 333.31 | 3.333/3.333 | 0:79.21/79.21; 1:80.39/80.39; 2:83.17/83.17; 3:87.13/87.13 |
+| 6 | `disk` | 1 | 237.96 | 237.96 | 237.96 | 2.38/2.38 | 0:62.63/62.63; 1:53.54/53.54; 2:60.4/60.4; 3:63/63 |
+| 7 | `shm` | 1 | 336.6 | 336.6 | 336.6 | 3.366/3.366 | 0:81/81; 1:81.55/81.55; 2:82.18/82.18; 3:88.24/88.24 |
+| 7 | `disk` | 1 | 243.58 | 243.58 | 243.58 | 2.436/2.436 | 0:65.05/65.05; 1:56.86/56.86; 2:59.8/59.8; 3:62/62 |
+
+Saved summary JSON -> /root/g_out/e1_b2/summary.json
+Saved summary MD   -> /root/g_out/e1_b2/summary.md
+=== E2 B4 dual-media x7 (120s)
+[auto-pin] selected server_cpus=3,4,5,6, client_cpus=7,8,12,13
+
+=== Round 1 [shm] port=44589 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:44589 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r01/shm: metrics={'write_pts_per_sec': 1164984.1, 'write_p50_ms': 2.201, 'write_p95_ms': 5.857, 'write_p99_ms': 11.928, 'write_max_ms': 41.739, 'read_qps': 666.6, 'read_p50_ms': 1.6, 'read_p99_ms': 37.273, 'read_last_qps': 333.3, 'read_last_p50_ms': 0.824, 'read_last_p99_ms': 8.714, 'read_agg_qps': 333.3, 'read_agg_p50_ms': 8.276, 'read_agg_p99_ms': 42.605, 'data_time_rate_x': 3312.26, 'query_window_end_ts_max': 1766212620000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=1.55->8.92 VmHWM=165.38MiB srv_cpu_avg=379.34% max=389.7%
+[gate] loadavg_1m=8.92 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.87 <= 4.00; proceeding.
+
+=== Round 1 [disk] port=38408 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:38408 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r01/disk: metrics={'write_pts_per_sec': 732437.5, 'write_p50_ms': 4.031, 'write_p95_ms': 7.887, 'write_p99_ms': 13.847, 'write_max_ms': 75.891, 'read_qps': 1611.2, 'read_p50_ms': 1.037, 'read_p99_ms': 14.028, 'read_last_qps': 805.6, 'read_last_p50_ms': 0.332, 'read_last_p99_ms': 3.944, 'read_agg_qps': 805.6, 'read_agg_p50_ms': 3.602, 'read_agg_p99_ms': 16.723, 'data_time_rate_x': 2054.7, 'query_window_end_ts_max': 1766061440000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.87->7.47 VmHWM=126.36MiB srv_cpu_avg=351.18% max=379.7%
+[gate] loadavg_1m=7.47 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.83 <= 4.00; proceeding.
+
+=== Round 2 [shm] port=56854 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:56854 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r02/shm: metrics={'write_pts_per_sec': 1227358.8, 'write_p50_ms': 2.076, 'write_p95_ms': 5.41, 'write_p99_ms': 11.477, 'write_max_ms': 45.708, 'read_qps': 652.6, 'read_p50_ms': 1.832, 'read_p99_ms': 36.714, 'read_last_qps': 326.3, 'read_last_p50_ms': 0.826, 'read_last_p99_ms': 8.96, 'read_agg_qps': 326.3, 'read_agg_p50_ms': 8.765, 'read_agg_p99_ms': 42.144, 'data_time_rate_x': 3466.5, 'query_window_end_ts_max': 1766231180000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.83->9.27 VmHWM=173.5MiB srv_cpu_avg=378.2% max=390.75%
+[gate] loadavg_1m=9.27 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.70 <= 4.00; proceeding.
+
+=== Round 2 [disk] port=45991 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:45991 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r02/disk: metrics={'write_pts_per_sec': 680818.0, 'write_p50_ms': 4.385, 'write_p95_ms': 8.565, 'write_p99_ms': 16.057, 'write_max_ms': 122.931, 'read_qps': 1517.2, 'read_p50_ms': 1.117, 'read_p99_ms': 16.184, 'read_last_qps': 758.6, 'read_last_p50_ms': 0.387, 'read_last_p99_ms': 4.55, 'read_agg_qps': 758.6, 'read_agg_p50_ms': 3.558, 'read_agg_p99_ms': 19.236, 'data_time_rate_x': 1906.59, 'query_window_end_ts_max': 1766043620000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=3.7->6.91 VmHWM=127.53MiB srv_cpu_avg=353.39% max=380.68%
+[gate] loadavg_1m=6.91 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.85 <= 4.00; proceeding.
+
+=== Round 3 [shm] port=39769 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:39769 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r03/shm: metrics={'write_pts_per_sec': 1099626.8, 'write_p50_ms': 2.293, 'write_p95_ms': 6.548, 'write_p99_ms': 12.661, 'write_max_ms': 44.763, 'read_qps': 603.4, 'read_p50_ms': 1.996, 'read_p99_ms': 39.933, 'read_last_qps': 301.7, 'read_last_p50_ms': 0.873, 'read_last_p99_ms': 8.976, 'read_agg_qps': 301.7, 'read_agg_p50_ms': 9.586, 'read_agg_p99_ms': 45.404, 'data_time_rate_x': 3118.49, 'query_window_end_ts_max': 1766189340000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.85->9.11 VmHWM=156.27MiB srv_cpu_avg=378.96% max=390.81%
+[gate] loadavg_1m=9.11 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.86 <= 4.00; proceeding.
+
+=== Round 3 [disk] port=33742 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:33742 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/disk: metrics={'write_pts_per_sec': 726882.1, 'write_p50_ms': 4.08, 'write_p95_ms': 7.879, 'write_p99_ms': 14.517, 'write_max_ms': 72.732, 'read_qps': 1656.2, 'read_p50_ms': 0.884, 'read_p99_ms': 14.516, 'read_last_qps': 828.1, 'read_last_p50_ms': 0.34, 'read_last_p99_ms': 4.004, 'read_agg_qps': 828.1, 'read_agg_p50_ms': 3.402, 'read_agg_p99_ms': 16.923, 'data_time_rate_x': 2036.62, 'query_window_end_ts_max': 1766059270000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.86->7.44 VmHWM=133.85MiB srv_cpu_avg=350.76% max=381.81%
+[gate] loadavg_1m=7.44 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.87 <= 4.00; proceeding.
+
+=== Round 4 [shm] port=50041 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:50041 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r04/shm: metrics={'write_pts_per_sec': 1343585.9, 'write_p50_ms': 1.817, 'write_p95_ms': 5.074, 'write_p99_ms': 11.388, 'write_max_ms': 42.837, 'read_qps': 648.4, 'read_p50_ms': 2.062, 'read_p99_ms': 34.353, 'read_last_qps': 324.2, 'read_last_p50_ms': 0.791, 'read_last_p99_ms': 7.942, 'read_agg_qps': 324.2, 'read_agg_p50_ms': 9.317, 'read_agg_p99_ms': 38.982, 'data_time_rate_x': 3787.24, 'query_window_end_ts_max': 1766269740000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.87->9.18 VmHWM=172.52MiB srv_cpu_avg=375.99% max=389.72%
+[gate] loadavg_1m=8.53 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.86 <= 4.00; proceeding.
+
+=== Round 4 [disk] port=45853 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:45853 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r04/disk: metrics={'write_pts_per_sec': 702373.1, 'write_p50_ms': 4.184, 'write_p95_ms': 8.341, 'write_p99_ms': 15.325, 'write_max_ms': 75.833, 'read_qps': 1621.5, 'read_p50_ms': 0.877, 'read_p99_ms': 16.273, 'read_last_qps': 810.8, 'read_last_p50_ms': 0.357, 'read_last_p99_ms': 4.426, 'read_agg_qps': 810.7, 'read_agg_p50_ms': 3.234, 'read_agg_p99_ms': 19.65, 'data_time_rate_x': 1963.37, 'query_window_end_ts_max': 1766050460000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=3.86->7.41 VmHWM=123.32MiB srv_cpu_avg=350.12% max=378.72%
+[gate] loadavg_1m=7.41 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.80 <= 4.00; proceeding.
+
+=== Round 5 [shm] port=44615 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:44615 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r05/shm: metrics={'write_pts_per_sec': 1097633.9, 'write_p50_ms': 2.298, 'write_p95_ms': 6.669, 'write_p99_ms': 12.366, 'write_max_ms': 42.619, 'read_qps': 592.7, 'read_p50_ms': 1.913, 'read_p99_ms': 43.792, 'read_last_qps': 296.3, 'read_last_p50_ms': 0.875, 'read_last_p99_ms': 9.8, 'read_agg_qps': 296.3, 'read_agg_p50_ms': 9.027, 'read_agg_p99_ms': 50.114, 'data_time_rate_x': 3100.87, 'query_window_end_ts_max': 1766187220000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.8->7.89 VmHWM=153.94MiB srv_cpu_avg=378.77% max=389.65%
+[gate] loadavg_1m=7.89 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.69 <= 4.00; proceeding.
+
+=== Round 5 [disk] port=34475 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:34475 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r05/disk: metrics={'write_pts_per_sec': 794780.1, 'write_p50_ms': 3.61, 'write_p95_ms': 7.648, 'write_p99_ms': 13.057, 'write_max_ms': 92.15, 'read_qps': 1826.7, 'read_p50_ms': 0.777, 'read_p99_ms': 13.117, 'read_last_qps': 913.3, 'read_last_p50_ms': 0.313, 'read_last_p99_ms': 3.695, 'read_agg_qps': 913.3, 'read_agg_p50_ms': 3.109, 'read_agg_p99_ms': 15.593, 'data_time_rate_x': 2230.07, 'query_window_end_ts_max': 1766082540000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.69->7.53 VmHWM=130.91MiB srv_cpu_avg=343.8% max=376.68%
+[gate] loadavg_1m=7.53 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 4.00 <= 4.00; proceeding.
+
+=== Round 6 [shm] port=35598 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:35598 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r06/shm: metrics={'write_pts_per_sec': 1281586.1, 'write_p50_ms': 1.839, 'write_p95_ms': 5.771, 'write_p99_ms': 11.66, 'write_max_ms': 42.928, 'read_qps': 606.9, 'read_p50_ms': 2.113, 'read_p99_ms': 37.667, 'read_last_qps': 303.5, 'read_last_p50_ms': 0.838, 'read_last_p99_ms': 8.617, 'read_agg_qps': 303.5, 'read_agg_p50_ms': 9.747, 'read_agg_p99_ms': 43.056, 'data_time_rate_x': 3608.6, 'query_window_end_ts_max': 1766248260000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=4.0->8.19 VmHWM=186.21MiB srv_cpu_avg=377.03% max=390.3%
+[gate] loadavg_1m=8.19 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.69 <= 4.00; proceeding.
+
+=== Round 6 [disk] port=34691 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:34691 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r06/disk: metrics={'write_pts_per_sec': 739847.4, 'write_p50_ms': 3.939, 'write_p95_ms': 8.007, 'write_p99_ms': 14.318, 'write_max_ms': 107.819, 'read_qps': 1554.0, 'read_p50_ms': 0.913, 'read_p99_ms': 16.313, 'read_last_qps': 777.0, 'read_last_p50_ms': 0.322, 'read_last_p99_ms': 4.286, 'read_agg_qps': 777.0, 'read_agg_p50_ms': 3.542, 'read_agg_p99_ms': 19.447, 'data_time_rate_x': 2084.34, 'query_window_end_ts_max': 1766064990000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.69->7.99 VmHWM=124.58MiB srv_cpu_avg=350.54% max=379.68%
+[gate] loadavg_1m=7.51 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.91 <= 4.00; proceeding.
+
+=== Round 7 [shm] port=51746 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:51746 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r07/shm: metrics={'write_pts_per_sec': 947893.4, 'write_p50_ms': 2.762, 'write_p95_ms': 8.04, 'write_p99_ms': 13.999, 'write_max_ms': 43.21, 'read_qps': 559.4, 'read_p50_ms': 2.597, 'read_p99_ms': 41.488, 'read_last_qps': 279.7, 'read_last_p50_ms': 1.035, 'read_last_p99_ms': 10.777, 'read_agg_qps': 279.7, 'read_agg_p50_ms': 10.338, 'read_agg_p99_ms': 48.319, 'data_time_rate_x': 2660.85, 'query_window_end_ts_max': 1766134300000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.91->9.2 VmHWM=153.2MiB srv_cpu_avg=382.24% max=391.73%
+[gate] loadavg_1m=9.20 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.72 <= 4.00; proceeding.
+
+=== Round 7 [disk] port=57965 dir=/tmp/rexdb_bench_disk ===
+Server cmd: taskset -c 3,4,5,6 ./target/release/rexdb-server --data-dir /tmp/rexdb_bench_disk --bind 127.0.0.1:57965 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r07/disk: metrics={'write_pts_per_sec': 669599.6, 'write_p50_ms': 4.418, 'write_p95_ms': 8.825, 'write_p99_ms': 17.679, 'write_max_ms': 86.641, 'read_qps': 1502.5, 'read_p50_ms': 0.982, 'read_p99_ms': 16.483, 'read_last_qps': 751.3, 'read_last_p50_ms': 0.349, 'read_last_p99_ms': 4.785, 'read_agg_qps': 751.3, 'read_agg_p50_ms': 3.648, 'read_agg_p99_ms': 19.64, 'data_time_rate_x': 1887.35, 'query_window_end_ts_max': 1766041320000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=3.72->7.6 VmHWM=118.49MiB srv_cpu_avg=354.1% max=381.76%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / dual-media）
+
+> 试验进度：14/14 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `dual-media`（交错顺序 `shm -> disk` × 7 轮）
+- **CPU 核绑定**: Server=`3,4,5,6`, Client=`7,8,12,13`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm` | 1,164,984.1 | 11.93 | 666.6 | 37.27 | 8.71 | 42.60 | sliding | 3,312.3 | 1,766,212,620,000 | 0.0 | 1.55→8.92 | 165.38 | DIRTY (load_spike=+7.37>4.0) |
+| 1 | `disk` | 732,437.5 | 13.85 | 1,611.2 | 14.03 | 3.94 | 16.72 | sliding | 2,054.7 | 1,766,061,440,000 | 2.0 | 3.87→7.47 | 126.36 | CLEAN |
+| 2 | `shm` | 1,227,358.8 | 11.48 | 652.6 | 36.71 | 8.96 | 42.14 | sliding | 3,466.5 | 1,766,231,180,000 | 0.0 | 3.83→9.27 | 173.5 | DIRTY (load_spike=+5.44>4.0) |
+| 2 | `disk` | 680,818.0 | 16.06 | 1,517.2 | 16.18 | 4.55 | 19.24 | sliding | 1,906.6 | 1,766,043,620,000 | 1.0 | 3.7→6.91 | 127.53 | CLEAN |
+| 3 | `shm` | 1,099,626.8 | 12.66 | 603.4 | 39.93 | 8.98 | 45.40 | sliding | 3,118.5 | 1,766,189,340,000 | 0.0 | 3.85→9.11 | 156.27 | DIRTY (load_spike=+5.26>4.0) |
+| 3 | `disk` | 726,882.1 | 14.52 | 1,656.2 | 14.52 | 4.00 | 16.92 | sliding | 2,036.6 | 1,766,059,270,000 | 2.0 | 3.86→7.44 | 133.85 | CLEAN |
+| 4 | `shm` | 1,343,585.9 | 11.39 | 648.4 | 34.35 | 7.94 | 38.98 | sliding | 3,787.2 | 1,766,269,740,000 | 0.0 | 3.87→9.18 | 172.52 | DIRTY (load_spike=+5.31>4.0) |
+| 4 | `disk` | 702,373.1 | 15.32 | 1,621.5 | 16.27 | 4.43 | 19.65 | sliding | 1,963.4 | 1,766,050,460,000 | 1.0 | 3.86→7.41 | 123.32 | CLEAN |
+| 5 | `shm` | 1,097,633.9 | 12.37 | 592.7 | 43.79 | 9.80 | 50.11 | sliding | 3,100.9 | 1,766,187,220,000 | 0.0 | 3.8→7.89 | 153.94 | DIRTY (load_spike=+4.09>4.0) |
+| 5 | `disk` | 794,780.1 | 13.06 | 1,826.7 | 13.12 | 3.69 | 15.59 | sliding | 2,230.1 | 1,766,082,540,000 | 2.0 | 3.69→7.53 | 130.91 | CLEAN |
+| 6 | `shm` | 1,281,586.1 | 11.66 | 606.9 | 37.67 | 8.62 | 43.06 | sliding | 3,608.6 | 1,766,248,260,000 | 0.0 | 4.0→8.19 | 186.21 | DIRTY (load_spike=+4.19>4.0) |
+| 6 | `disk` | 739,847.4 | 14.32 | 1,554.0 | 16.31 | 4.29 | 19.45 | sliding | 2,084.3 | 1,766,064,990,000 | 2.0 | 3.69→7.99 | 124.58 | DIRTY (load_spike=+4.3>4.0) |
+| 7 | `shm` | 947,893.4 | 14.00 | 559.4 | 41.49 | 10.78 | 48.32 | sliding | 2,660.8 | 1,766,134,300,000 | 0.0 | 3.91→9.2 | 153.2 | DIRTY (load_spike=+5.29>4.0) |
+| 7 | `disk` | 669,599.6 | 17.68 | 1,502.5 | 16.48 | 4.79 | 19.64 | sliding | 1,887.3 | 1,766,041,320,000 | 1.0 | 3.72→7.6 | 118.49 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm` Median (IQR) | `disk` Median (IQR) | 差值 (`disk - shm`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 0.000 (0.000) | 714,627.600 (44,841.875) | +714,627.600 |
+| `write_p50_ms` | 0.000 (0.000) | 4.132 (0.292) | +4.132 |
+| `write_p95_ms` | 0.000 (0.000) | 8.114 (0.628) | +8.114 |
+| `write_p99_ms` | 0.000 (0.000) | 14.921 (1.859) | +14.921 |
+| `read_qps` | 0.000 (0.000) | 1,616.350 (106.825) | +1,616.350 |
+| `read_p50_ms` | 0.000 (0.000) | 0.933 (0.144) | +0.933 |
+| `read_p99_ms` | 0.000 (0.000) | 15.350 (2.101) | +15.350 |
+| `read_last_qps` | 0.000 (0.000) | 808.200 (53.425) | +808.200 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.345 (0.021) | +0.345 |
+| `read_last_p99_ms` | 0.000 (0.000) | 4.215 (0.560) | +4.215 |
+| `read_agg_qps` | 0.000 (0.000) | 808.150 (53.400) | +808.150 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 3.480 (0.315) | +3.480 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 18.079 (2.766) | +18.079 |
+| `data_time_rate_x` | 0.000 (0.000) | 1,999.995 (129.395) | +1,999.995 |
+
+> CLEAN 样本数：`shm` = 0/7，`disk` = 6/7。
+> **双介质归因解读**：`shm` 反映纯引擎 + HTTP 协议栈开销，`disk - shm` 量化共享物理盘 `fsync`/I/O 噪声贡献。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /api/v1/metrics` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm` | 118 | rexdb-flusher:7.37/12.95(x1); rexdb-http-work:338.99/381.6(x64); rexdb-wal-commi:2.41/4.98(x1) | 18926(main):0.01/1; 18929:30.13/101.2; 18994:0/0 |
+| 1 | `disk` | 119 | rexdb-flusher:4.3/10.96(x1); rexdb-http-work:321.18/356.77(x64); rexdb-wal-commi:4/8.81(x1) | 21097(main):0.01/0.99; 21100:21.24/100.33; 21165:0/0 |
+| 2 | `shm` | 119 | rexdb-flusher:7.51/12.96(x1); rexdb-http-work:337.46/379.84(x64); rexdb-wal-commi:2.48/4.93(x1) | 25466(main):0/0; 25469:30.3/100.69; 25537:0/0 |
+| 2 | `disk` | 119 | rexdb-flusher:4.18/11.96(x1); rexdb-http-work:317.01/356.84(x64); rexdb-wal-commi:4.05/7.96(x1) | 27839(main):0.01/1; 27842:27.71/100.67; 27910:0/0 |
+| 3 | `shm` | 118 | rexdb-flusher:7.23/13.96(x1); rexdb-http-work:338.42/381.65(x64); rexdb-wal-commi:2.38/3.99(x1) | 31936(main):0/0; 31939:30.47/98.65; 32005:0/0 |
+| 3 | `disk` | 119 | rexdb-flusher:4.3/11.96(x1); rexdb-http-work:319.94/357.63(x64); rexdb-wal-commi:4.03/7.98(x1) | 4608(main):0.01/1; 4611:22.06/100.68; 4678:0/0 |
+| 4 | `shm` | 119 | rexdb-flusher:8.02/12.95(x1); rexdb-http-work:337.54/379.74(x64); rexdb-wal-commi:2.54/3.99(x1) | 7021(main):0/0; 7024:27.5/100.66; 7090:0/0 |
+| 4 | `disk` | 119 | rexdb-flusher:4.3/12.96(x1); rexdb-http-work:313.97/355.82(x64); rexdb-wal-commi:4.39/7.97(x1) | 11802(main):0/0; 11805:27.03/100.67; 11872:0.01/1 |
+| 5 | `shm` | 118 | rexdb-flusher:7.29/12.96(x1); rexdb-http-work:337.9/382.77(x64); rexdb-wal-commi:2.44/4.97(x1) | 14000(main):0.01/1; 14003:30.67/100.65; 14070:0/0 |
+| 5 | `disk` | 119 | rexdb-flusher:4.44/10.97(x1); rexdb-http-work:311.18/349.91(x64); rexdb-wal-commi:4.65/8.97(x1) | 18457(main):0.01/1; 18460:23.1/100.7; 18527:0/0 |
+| 6 | `shm` | 118 | rexdb-flusher:7.98/13.95(x1); rexdb-http-work:336.13/380.62(x64); rexdb-wal-commi:2.51/3.99(x1) | 20833(main):0.01/1; 20836:30/100.64; 20902:0/0 |
+| 6 | `disk` | 119 | rexdb-flusher:4.44/12.96(x1); rexdb-http-work:316.91/356.82(x64); rexdb-wal-commi:4.11/7.97(x1) | 25916(main):0.01/1; 25919:24.65/100.67; 25988:0/0 |
+| 7 | `shm` | 118 | rexdb-flusher:6.32/12.96(x1); rexdb-http-work:338.2/383.64(x64); rexdb-wal-commi:2.14/3.99(x1) | 30763(main):0.01/1; 30766:35.22/100.7; 30832:0/0 |
+| 7 | `disk` | 119 | rexdb-flusher:4.07/12.96(x1); rexdb-http-work:319.53/360.87(x64); rexdb-wal-commi:3.98/7.97(x1) | 610(main):0.01/1; 613:26.09/100.69; 682:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm` | 0 | 120 | None/None | None/None |
+| 1 | `disk` | 0 | 120 | None/None | None/None |
+| 2 | `shm` | 0 | 120 | None/None | None/None |
+| 2 | `disk` | 0 | 120 | None/None | None/None |
+| 3 | `shm` | 0 | 120 | None/None | None/None |
+| 3 | `disk` | 0 | 120 | None/None | None/None |
+| 4 | `shm` | 0 | 120 | None/None | None/None |
+| 4 | `disk` | 0 | 120 | None/None | None/None |
+| 5 | `shm` | 0 | 120 | None/None | None/None |
+| 5 | `disk` | 0 | 120 | None/None | None/None |
+| 6 | `shm` | 0 | 120 | None/None | None/None |
+| 6 | `disk` | 0 | 120 | None/None | None/None |
+| 7 | `shm` | 0 | 120 | None/None | None/None |
+| 7 | `disk` | 0 | 120 | None/None | None/None |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm` | 118 | 379.34 | 388.62 | 389.7 | 3.793/3.897 | 3:95.12/100; 4:94.85/100; 5:93.5/100; 6:95.02/100 |
+| 1 | `disk` | 119 | 351.18 | 377.63 | 379.7 | 3.512/3.797 | 3:88.41/100; 4:87.19/97; 5:86.67/99; 6:88.04/100 |
+| 2 | `shm` | 119 | 378.2 | 387.91 | 390.75 | 3.782/3.908 | 3:94.87/100; 4:94.11/100; 5:94.84/100; 6:93.48/100 |
+| 2 | `disk` | 119 | 353.39 | 376.85 | 380.68 | 3.534/3.807 | 3:88.16/100; 4:87.94/100; 5:88.48/100; 6:88.07/100 |
+| 3 | `shm` | 118 | 378.96 | 388.57 | 390.81 | 3.79/3.908 | 3:95.09/100; 4:95.21/100; 5:94.25/100; 6:93.61/100 |
+| 3 | `disk` | 119 | 350.76 | 376.95 | 381.81 | 3.508/3.818 | 3:88.5/100; 4:88.4/98.98; 5:86.33/100; 6:86.31/100 |
+| 4 | `shm` | 119 | 375.99 | 386.81 | 389.72 | 3.76/3.897 | 3:94.01/98.99; 4:94.18/100; 5:94.25/100; 6:92.97/100 |
+| 4 | `disk` | 119 | 350.12 | 376.82 | 378.72 | 3.501/3.787 | 3:89.19/100; 4:85.94/100; 5:86.3/99.01; 6:87.4/100 |
+| 5 | `shm` | 118 | 378.77 | 388.45 | 389.65 | 3.788/3.896 | 3:95.31/100; 4:94.13/100; 5:94.25/100; 6:94.41/100 |
+| 5 | `disk` | 119 | 343.8 | 371.67 | 376.68 | 3.438/3.767 | 3:85.89/100; 4:85/96.97; 5:84.76/98.98; 6:86.75/100 |
+| 6 | `shm` | 118 | 377.03 | 385.95 | 390.3 | 3.77/3.903 | 3:93.32/99.01; 4:95.58/100; 5:93.68/100; 6:93.75/100 |
+| 6 | `disk` | 119 | 350.54 | 376.66 | 379.68 | 3.505/3.797 | 3:87.53/100; 4:89.35/100; 5:85.94/97.06; 6:86.49/100 |
+| 7 | `shm` | 118 | 382.24 | 389.93 | 391.73 | 3.822/3.917 | 3:95.75/100; 4:94.8/100; 5:95.11/100; 6:95.82/100 |
+| 7 | `disk` | 119 | 354.1 | 377.75 | 381.76 | 3.541/3.818 | 3:89.38/100; 4:87.08/100; 5:87.25/100; 6:89.53/100 |
+
+Saved summary JSON -> /root/g_out/e2_b4/summary.json
+Saved summary MD   -> /root/g_out/e2_b4/summary.md
+=== E5A client thread-vs-process x3 (6w4r shm)
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+[gate] loadavg_1m=7.07 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.94 <= 4.00; proceeding.
+
+=== Round 1 [shm-thread] port=59970 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:59970 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r01/shm-thread: metrics={'write_pts_per_sec': 755874.7, 'write_p50_ms': 4.002, 'write_p95_ms': 8.378, 'write_p99_ms': 11.209, 'write_max_ms': 35.976, 'read_qps': 643.9, 'read_p50_ms': 5.259, 'read_p99_ms': 20.16, 'read_last_qps': 321.9, 'read_last_p50_ms': 3.142, 'read_last_p99_ms': 10.305, 'read_agg_qps': 321.9, 'read_agg_p50_ms': 8.259, 'read_agg_p99_ms': 22.866, 'data_time_rate_x': 2111.8, 'query_window_end_ts_max': 1766067880000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.94->5.81 VmHWM=120.32MiB srv_cpu_avg=235.75% max=359.73%
+[gate] loadavg_1m=5.81 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.83 <= 4.00; proceeding.
+
+=== Round 1 [shm-process] port=39975 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:39975 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r01/shm-process: metrics={'write_pts_per_sec': 1070113.9, 'write_p50_ms': 2.494, 'write_p95_ms': 6.27, 'write_p99_ms': 11.901, 'write_max_ms': 44.184, 'read_qps': 569.9, 'read_p50_ms': 2.315, 'read_p99_ms': 44.658, 'read_last_qps': 285.0, 'read_last_p50_ms': 0.945, 'read_last_p99_ms': 10.461, 'read_agg_qps': 285.0, 'read_agg_p50_ms': 9.712, 'read_agg_p99_ms': 50.919, 'data_time_rate_x': 3004.24, 'query_window_end_ts_max': 1766175600000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.83->9.03 VmHWM=148.55MiB srv_cpu_avg=381.1% max=392.47%
+[gate] loadavg_1m=9.03 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.92 <= 4.00; proceeding.
+
+=== Round 2 [shm-thread] port=49132 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:49132 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r02/shm-thread: metrics={'write_pts_per_sec': 799794.8, 'write_p50_ms': 3.764, 'write_p95_ms': 7.883, 'write_p99_ms': 10.607, 'write_max_ms': 37.638, 'read_qps': 682.0, 'read_p50_ms': 4.998, 'read_p99_ms': 18.785, 'read_last_qps': 341.0, 'read_last_p50_ms': 3.027, 'read_last_p99_ms': 9.67, 'read_agg_qps': 341.0, 'read_agg_p50_ms': 7.76, 'read_agg_p99_ms': 21.579, 'data_time_rate_x': 2229.89, 'query_window_end_ts_max': 1766082040000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.92->5.61 VmHWM=131.0MiB srv_cpu_avg=229.82% max=363.83%
+[gate] loadavg_1m=5.61 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.70 <= 4.00; proceeding.
+
+=== Round 2 [shm-process] port=42604 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:42604 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r02/shm-process: metrics={'write_pts_per_sec': 1124029.2, 'write_p50_ms': 2.312, 'write_p95_ms': 6.117, 'write_p99_ms': 11.985, 'write_max_ms': 52.108, 'read_qps': 635.8, 'read_p50_ms': 2.008, 'read_p99_ms': 36.989, 'read_last_qps': 317.9, 'read_last_p50_ms': 0.88, 'read_last_p99_ms': 9.427, 'read_agg_qps': 317.9, 'read_agg_p50_ms': 9.162, 'read_agg_p99_ms': 42.026, 'data_time_rate_x': 3185.49, 'query_window_end_ts_max': 1766197360000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.7->8.66 VmHWM=155.43MiB srv_cpu_avg=380.22% max=390.6%
+[gate] loadavg_1m=8.66 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.76 <= 4.00; proceeding.
+
+=== Round 3 [shm-thread] port=37872 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:37872 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/shm-thread: metrics={'write_pts_per_sec': 714586.7, 'write_p50_ms': 4.219, 'write_p95_ms': 9.011, 'write_p99_ms': 12.185, 'write_max_ms': 39.455, 'read_qps': 607.5, 'read_p50_ms': 5.399, 'read_p99_ms': 23.017, 'read_last_qps': 303.7, 'read_last_p50_ms': 3.26, 'read_last_p99_ms': 10.901, 'read_agg_qps': 303.7, 'read_agg_p50_ms': 8.602, 'read_agg_p99_ms': 26.028, 'data_time_rate_x': 2003.75, 'query_window_end_ts_max': 1766054960000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.76->4.86 VmHWM=122.88MiB srv_cpu_avg=245.54% max=368.71%
+[gate] loadavg_1m=4.86 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.85 <= 4.00; proceeding.
+
+=== Round 3 [shm-process] port=48165 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:48165 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r03/shm-process: metrics={'write_pts_per_sec': 1143050.6, 'write_p50_ms': 2.228, 'write_p95_ms': 6.102, 'write_p99_ms': 12.198, 'write_max_ms': 43.33, 'read_qps': 572.7, 'read_p50_ms': 2.382, 'read_p99_ms': 39.726, 'read_last_qps': 286.3, 'read_last_p50_ms': 0.888, 'read_last_p99_ms': 9.949, 'read_agg_qps': 286.3, 'read_agg_p50_ms': 10.43, 'read_agg_p99_ms': 46.155, 'data_time_rate_x': 3222.68, 'query_window_end_ts_max': 1766201850000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.85->9.39 VmHWM=162.46MiB srv_cpu_avg=379.49% max=389.81%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：6/6 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-thread -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-thread` | 755,874.7 | 11.21 | 643.9 | 20.16 | 10.30 | 22.87 | sliding | 2,111.8 | 1,766,067,880,000 | 0.0 | 3.94→5.81 | 120.32 | CLEAN |
+| 1 | `shm-process` | 1,070,113.9 | 11.90 | 569.9 | 44.66 | 10.46 | 50.92 | sliding | 3,004.2 | 1,766,175,600,000 | 0.0 | 3.83→9.03 | 148.55 | DIRTY (load_spike=+5.2>4.0) |
+| 2 | `shm-thread` | 799,794.8 | 10.61 | 682.0 | 18.79 | 9.67 | 21.58 | sliding | 2,229.9 | 1,766,082,040,000 | 0.0 | 3.92→5.61 | 131.0 | CLEAN |
+| 2 | `shm-process` | 1,124,029.2 | 11.98 | 635.8 | 36.99 | 9.43 | 42.03 | sliding | 3,185.5 | 1,766,197,360,000 | 0.0 | 3.7→8.66 | 155.43 | DIRTY (load_spike=+4.96>4.0) |
+| 3 | `shm-thread` | 714,586.7 | 12.19 | 607.5 | 23.02 | 10.90 | 26.03 | sliding | 2,003.8 | 1,766,054,960,000 | 0.0 | 3.76→4.86 | 122.88 | CLEAN |
+| 3 | `shm-process` | 1,143,050.6 | 12.20 | 572.7 | 39.73 | 9.95 | 46.16 | sliding | 3,222.7 | 1,766,201,850,000 | 0.0 | 3.85→9.39 | 162.46 | DIRTY (load_spike=+5.54>4.0) |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-thread` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-thread`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 755,874.700 (42,604.050) | 0.000 (0.000) | -755,874.700 |
+| `write_p50_ms` | 4.002 (0.228) | 0.000 (0.000) | -4.002 |
+| `write_p95_ms` | 8.378 (0.564) | 0.000 (0.000) | -8.378 |
+| `write_p99_ms` | 11.209 (0.789) | 0.000 (0.000) | -11.209 |
+| `read_qps` | 643.900 (37.250) | 0.000 (0.000) | -643.900 |
+| `read_p50_ms` | 5.259 (0.200) | 0.000 (0.000) | -5.259 |
+| `read_p99_ms` | 20.160 (2.116) | 0.000 (0.000) | -20.160 |
+| `read_last_qps` | 321.900 (18.650) | 0.000 (0.000) | -321.900 |
+| `read_last_p50_ms` | 3.142 (0.116) | 0.000 (0.000) | -3.142 |
+| `read_last_p99_ms` | 10.305 (0.615) | 0.000 (0.000) | -10.305 |
+| `read_agg_qps` | 321.900 (18.650) | 0.000 (0.000) | -321.900 |
+| `read_agg_p50_ms` | 8.259 (0.421) | 0.000 (0.000) | -8.259 |
+| `read_agg_p99_ms` | 22.866 (2.224) | 0.000 (0.000) | -22.866 |
+| `data_time_rate_x` | 2,111.800 (113.070) | 0.000 (0.000) | -2,111.800 |
+
+> CLEAN 样本数：`shm-thread` = 3/3，`shm-process` = 0/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /api/v1/metrics` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-thread` | 118 | rexdb-flusher:4.27/11.96(x1); rexdb-http-work:208.17/285.96(x64); rexdb-wal-commi:2.96/4.98(x1) | 5236(main):0.01/1; 5239:19.86/100.63; 5310:0/0 |
+| 1 | `shm-process` | 118 | rexdb-flusher:6.82/12.96(x1); rexdb-http-work:340.41/384.77(x64); rexdb-wal-commi:2.3/3.99(x1) | 7129(main):0.01/1; 7132:31.09/100.68; 7200:0/0 |
+| 2 | `shm-thread` | 118 | rexdb-flusher:4.37/10.96(x1); rexdb-http-work:201.55/289(x64); rexdb-wal-commi:3.04/4.98(x1) | 11883(main):0.01/1; 11886:20.4/101.67; 11955:0/0 |
+| 2 | `shm-process` | 118 | rexdb-flusher:6.92/12.96(x1); rexdb-http-work:340.31/383.7(x64); rexdb-wal-commi:2.38/3.99(x1) | 13721(main):0.01/1; 13724:30.17/100.66; 13792:0/0 |
+| 3 | `shm-thread` | 118 | rexdb-flusher:4.26/11.96(x1); rexdb-http-work:212.5/298.96(x64); rexdb-wal-commi:2.91/4.98(x1) | 18064(main):0.01/1; 18067:25.44/100.66; 18136:0/0 |
+| 3 | `shm-process` | 118 | rexdb-flusher:7.32/13.95(x1); rexdb-http-work:338.41/380.8(x64); rexdb-wal-commi:2.37/3.99(x1) | 19762(main):0.01/1; 19765:30.92/99.69; 19833:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-thread` | 0 | 120 | None/None | None/None |
+| 1 | `shm-process` | 0 | 120 | None/None | None/None |
+| 2 | `shm-thread` | 0 | 120 | None/None | None/None |
+| 2 | `shm-process` | 0 | 120 | None/None | None/None |
+| 3 | `shm-thread` | 0 | 120 | None/None | None/None |
+| 3 | `shm-process` | 0 | 120 | None/None | None/None |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-thread` | 118 | 235.75 | 353.71 | 359.73 | 2.358/3.597 | 0:58.88/100; 1:57.02/100; 2:58.71/100; 3:57.97/99.01 |
+| 1 | `shm-process` | 118 | 381.1 | 389.92 | 392.47 | 3.811/3.925 | 0:95.69/100; 1:94.67/100; 2:95.75/100; 3:94.41/100 |
+| 2 | `shm-thread` | 118 | 229.82 | 341.23 | 363.83 | 2.298/3.638 | 0:56.1/100; 1:58.39/100; 2:56.22/100; 3:55.64/100 |
+| 2 | `shm-process` | 118 | 380.22 | 389.48 | 390.6 | 3.802/3.906 | 0:95.31/100; 1:95.14/100; 2:94.55/100; 3:94.52/100 |
+| 3 | `shm-thread` | 118 | 245.54 | 360.95 | 368.71 | 2.455/3.687 | 0:62.47/100; 1:60.51/100; 2:58.88/99; 3:60.53/100 |
+| 3 | `shm-process` | 118 | 379.49 | 388.67 | 389.81 | 3.795/3.898 | 0:94.01/100; 1:95.05/100; 2:94.3/99.02; 3:95.51/100 |
+
+Saved summary JSON -> /root/g_out/e5a_client/summary.json
+Saved summary MD   -> /root/g_out/e5a_client/summary.md
+=== E5B writers=3 x3
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+[arms] filtered to: ['shm-process']
+[gate] loadavg_1m=8.64 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.82 <= 4.00; proceeding.
+
+=== Round 1 [shm-process] port=39744 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:39744 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 838874.8, 'write_p50_ms': 1.512, 'write_p95_ms': 3.534, 'write_p99_ms': 5.168, 'write_max_ms': 54.088, 'read_qps': 2493.9, 'read_p50_ms': 1.069, 'read_p99_ms': 6.822, 'read_last_qps': 1247.0, 'read_last_p50_ms': 0.394, 'read_last_p99_ms': 2.873, 'read_agg_qps': 1247.0, 'read_agg_p50_ms': 2.301, 'read_agg_p99_ms': 7.898, 'data_time_rate_x': 4708.1, 'query_window_end_ts_max': 1766380490000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.82->6.82 VmHWM=105.01MiB srv_cpu_avg=355.07% max=385.42%
+[gate] loadavg_1m=6.82 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.86 <= 4.00; proceeding.
+
+=== Round 2 [shm-process] port=37679 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:37679 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 737107.1, 'write_p50_ms': 1.767, 'write_p95_ms': 4.119, 'write_p99_ms': 6.117, 'write_max_ms': 42.22, 'read_qps': 2247.2, 'read_p50_ms': 1.134, 'read_p99_ms': 8.088, 'read_last_qps': 1123.6, 'read_last_p50_ms': 0.426, 'read_last_p99_ms': 3.363, 'read_agg_qps': 1123.6, 'read_agg_p50_ms': 2.521, 'read_agg_p99_ms': 9.478, 'data_time_rate_x': 4153.4, 'query_window_end_ts_max': 1766313770000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.86->6.71 VmHWM=105.7MiB srv_cpu_avg=359.38% max=389.76%
+[gate] loadavg_1m=6.71 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.86 <= 4.00; proceeding.
+
+=== Round 3 [shm-process] port=34108 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:34108 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 704471.6, 'write_p50_ms': 1.885, 'write_p95_ms': 4.232, 'write_p99_ms': 6.377, 'write_max_ms': 38.622, 'read_qps': 2379.0, 'read_p50_ms': 1.141, 'read_p99_ms': 7.683, 'read_last_qps': 1189.5, 'read_last_p50_ms': 0.44, 'read_last_p99_ms': 3.296, 'read_agg_qps': 1189.5, 'read_agg_p50_ms': 2.288, 'read_agg_p99_ms': 9.111, 'data_time_rate_x': 3940.73, 'query_window_end_ts_max': 1766288220000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.86->6.73 VmHWM=108.53MiB srv_cpu_avg=358.56% max=388.54%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 838,874.8 | 5.17 | 2,493.9 | 6.82 | 2.87 | 7.90 | sliding | 4,708.1 | 1,766,380,490,000 | 0.0 | 3.82→6.82 | 105.01 | CLEAN |
+| 2 | `shm-process` | 737,107.1 | 6.12 | 2,247.2 | 8.09 | 3.36 | 9.48 | sliding | 4,153.4 | 1,766,313,770,000 | 0.0 | 3.86→6.71 | 105.7 | CLEAN |
+| 3 | `shm-process` | 704,471.6 | 6.38 | 2,379.0 | 7.68 | 3.30 | 9.11 | sliding | 3,940.7 | 1,766,288,220,000 | 0.0 | 3.86→6.73 | 108.53 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 737,107.100 (67,201.600) | 737,107.100 (67,201.600) | +0.000 |
+| `write_p50_ms` | 1.767 (0.187) | 1.767 (0.187) | +0.000 |
+| `write_p95_ms` | 4.119 (0.349) | 4.119 (0.349) | +0.000 |
+| `write_p99_ms` | 6.117 (0.604) | 6.117 (0.604) | +0.000 |
+| `read_qps` | 2,379.000 (123.350) | 2,379.000 (123.350) | +0.000 |
+| `read_p50_ms` | 1.134 (0.036) | 1.134 (0.036) | +0.000 |
+| `read_p99_ms` | 7.683 (0.633) | 7.683 (0.633) | +0.000 |
+| `read_last_qps` | 1,189.500 (61.700) | 1,189.500 (61.700) | +0.000 |
+| `read_last_p50_ms` | 0.426 (0.023) | 0.426 (0.023) | +0.000 |
+| `read_last_p99_ms` | 3.296 (0.245) | 3.296 (0.245) | +0.000 |
+| `read_agg_qps` | 1,189.500 (61.700) | 1,189.500 (61.700) | +0.000 |
+| `read_agg_p50_ms` | 2.301 (0.116) | 2.301 (0.116) | +0.000 |
+| `read_agg_p99_ms` | 9.111 (0.790) | 9.111 (0.790) | +0.000 |
+| `data_time_rate_x` | 4,153.400 (383.685) | 4,153.400 (383.685) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 119 | rexdb-flusher:5.05/12.96(x1); rexdb-http-work:325.32/357.75(x64); rexdb-wal-commi:2.23/5.92(x1) | 24250(main):0.01/0.99; 24254:22.04/100.68; 24322:0/0 |
+| 2 | `shm-process` | 119 | rexdb-flusher:4.86/13.96(x1); rexdb-http-work:329.43/368.87(x64); rexdb-wal-commi:2.19/5.93(x1) | 28629(main):0.01/1; 28632:22.46/100.66; 28703:0/0 |
+| 3 | `shm-process` | 119 | rexdb-flusher:4.7/13.95(x1); rexdb-http-work:329.48/365.75(x64); rexdb-wal-commi:2.23/4.98(x1) | 31344(main):0.01/1; 31347:21.77/100.65; 31418:0.01/1 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 120 | 0 | 0/54 | 0/33 |
+| 2 | `shm-process` | 120 | 0 | 0/49 | 0/27 |
+| 3 | `shm-process` | 120 | 0 | 0/43 | 0/30 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 119 | 355.07 | 382.83 | 385.42 | 3.551/3.854 | 0:88.19/100; 1:88.47/100; 2:88.3/100; 3:88.38/99.02 |
+| 2 | `shm-process` | 119 | 359.38 | 386.61 | 389.76 | 3.594/3.898 | 0:89.9/99.02; 1:89.75/100; 2:89.18/100; 3:89/99 |
+| 3 | `shm-process` | 119 | 358.56 | 386.51 | 388.54 | 3.586/3.885 | 0:89.9/100; 1:90.28/100; 2:88.62/100; 3:88.25/98.02 |
+
+Saved summary JSON -> /root/g_out/e5b_w3/summary.json
+Saved summary MD   -> /root/g_out/e5b_w3/summary.md
+=== E5B writers=6 + read-only-30s x3
+[auto-pin] selected server_cpus=2,4,6,15, client_cpus=3,10,11,13
+[arms] filtered to: ['shm-process']
+[gate] loadavg_1m=6.73 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.83 <= 4.00; proceeding.
+
+=== Round 1 [shm-process] port=59567 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 2,4,6,15 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:59567 --max-memory-mb 256 --compact-interval-secs 15
+[read-only] 30s readers=4 mode=process query_end_ts=1766142520000 compact_before=False
+[read-only] read_p50=0.474ms read_p99=7.044ms qps=5008.2 errors=0
+Result [DIRTY] r01/shm-process: metrics={'write_pts_per_sec': 972333.6, 'write_p50_ms': 2.688, 'write_p95_ms': 7.772, 'write_p99_ms': 13.568, 'write_max_ms': 55.338, 'read_qps': 578.6, 'read_p50_ms': 2.161, 'read_p99_ms': 43.552, 'read_last_qps': 289.3, 'read_last_p50_ms': 0.938, 'read_last_p99_ms': 11.904, 'read_agg_qps': 289.3, 'read_agg_p50_ms': 9.528, 'read_agg_p99_ms': 49.625, 'data_time_rate_x': 2729.22, 'query_window_end_ts_max': 1766142520000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.83->8.24 VmHWM=157.2MiB srv_cpu_avg=382.03% max=391.76%
+[gate] loadavg_1m=6.36 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.86 <= 4.00; proceeding.
+
+=== Round 2 [shm-process] port=48058 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 2,4,6,15 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:48058 --max-memory-mb 256 --compact-interval-secs 15
+[read-only] 30s readers=4 mode=process query_end_ts=1766198000000 compact_before=False
+[read-only] read_p50=1.419ms read_p99=14.673ms qps=2392.9 errors=0
+Result [DIRTY] r02/shm-process: metrics={'write_pts_per_sec': 1126874.1, 'write_p50_ms': 2.247, 'write_p95_ms': 6.406, 'write_p99_ms': 12.186, 'write_max_ms': 49.783, 'read_qps': 601.4, 'read_p50_ms': 1.882, 'read_p99_ms': 41.002, 'read_last_qps': 300.7, 'read_last_p50_ms': 0.863, 'read_last_p99_ms': 9.713, 'read_agg_qps': 300.7, 'read_agg_p50_ms': 9.314, 'read_agg_p99_ms': 47.276, 'data_time_rate_x': 3190.59, 'query_window_end_ts_max': 1766198000000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.86->9.16 VmHWM=161.2MiB srv_cpu_avg=378.95% max=391.77%
+[gate] loadavg_1m=7.00 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.91 <= 4.00; proceeding.
+
+=== Round 3 [shm-process] port=41773 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 2,4,6,15 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:41773 --max-memory-mb 256 --compact-interval-secs 15
+[read-only] 30s readers=4 mode=process query_end_ts=1766198110000 compact_before=False
+[read-only] read_p50=0.471ms read_p99=11.488ms qps=4504.6 errors=0
+Result [DIRTY] r03/shm-process: metrics={'write_pts_per_sec': 1130567.4, 'write_p50_ms': 2.215, 'write_p95_ms': 6.407, 'write_p99_ms': 12.299, 'write_max_ms': 48.263, 'read_qps': 577.8, 'read_p50_ms': 2.129, 'read_p99_ms': 40.713, 'read_last_qps': 288.9, 'read_last_p50_ms': 0.883, 'read_last_p99_ms': 10.102, 'read_agg_qps': 288.9, 'read_agg_p50_ms': 10.09, 'read_agg_p99_ms': 45.794, 'data_time_rate_x': 3191.45, 'query_window_end_ts_max': 1766198100000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.91->9.25 VmHWM=160.47MiB srv_cpu_avg=379.69% max=390.74%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`2,4,6,15`, Client=`3,10,11,13`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 972,333.6 | 13.57 | 578.6 | 43.55 | 11.90 | 49.62 | sliding | 2,729.2 | 1,766,142,520,000 | 0.0 | 3.83→8.24 | 157.2 | DIRTY (load_spike=+4.41>4.0) |
+| 2 | `shm-process` | 1,126,874.1 | 12.19 | 601.4 | 41.00 | 9.71 | 47.28 | sliding | 3,190.6 | 1,766,198,000,000 | 0.0 | 3.86→9.16 | 161.2 | DIRTY (load_spike=+5.3>4.0) |
+| 3 | `shm-process` | 1,130,567.4 | 12.30 | 577.8 | 40.71 | 10.10 | 45.79 | sliding | 3,191.4 | 1,766,198,100,000 | 0.0 | 3.91→9.25 | 160.47 | DIRTY (load_spike=+5.34>4.0) |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `write_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `write_p95_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `write_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 0/3，`shm-process` = 0/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 118 | rexdb-flusher:6.52/12.96(x1); rexdb-http-work:337.23/383.72(x64); rexdb-wal-commi:2.19/3.99(x1) | 3576(main):0.01/1; 3579:35.73/100.67; 3650:0/0 |
+| 2 | `shm-process` | 118 | rexdb-flusher:7.38/12.96(x1); rexdb-http-work:336.85/384.61(x64); rexdb-wal-commi:2.43/3.99(x1) | 6053(main):0.01/1; 6057:31.83/100.65; 6131:0/0 |
+| 3 | `shm-process` | 118 | rexdb-flusher:7.26/12.96(x1); rexdb-http-work:336/380.67(x64); rexdb-wal-commi:2.41/3.99(x1) | 10782(main):0.01/1; 10785:33.67/101.66; 10855:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 120 | 0 | 0/85 | 0/37 |
+| 2 | `shm-process` | 120 | 0 | 0/96 | 0/59 |
+| 3 | `shm-process` | 120 | 0 | 0/94 | 0/61 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 118 | 382.03 | 389.69 | 391.76 | 3.82/3.918 | 2:94.71/100; 4:95.86/100; 6:94.99/100; 15:95.72/100 |
+| 2 | `shm-process` | 118 | 378.95 | 388.63 | 391.77 | 3.789/3.918 | 2:94.35/100; 4:94.22/100; 6:94.23/100; 15:95.53/100 |
+| 3 | `shm-process` | 118 | 379.69 | 388.63 | 390.74 | 3.797/3.907 | 2:94.33/100; 4:93.9/100; 6:94.61/100; 15:95.99/100 |
+
+Saved summary JSON -> /root/g_out/e5b_w6_ro/summary.json
+Saved summary MD   -> /root/g_out/e5b_w6_ro/summary.md
+=== E5C tier=10 no-compact x3
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+[arms] filtered to: ['shm-process']
+[gate] loadavg_1m=6.50 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.69 <= 4.00; proceeding.
+
+=== Round 1 [shm-process] port=47398 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:47398 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765844590000 compact_before=False
+[read-only] read_p50=0.216ms read_p99=0.414ms qps=17733.1 errors=0
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 1711943.2, 'write_p50_ms': 0.881, 'write_p95_ms': 1.59, 'write_p99_ms': 2.082, 'write_max_ms': 10.55, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7159.78, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.69->3.47 VmHWM=60.29MiB srv_cpu_avg=218.72% max=221.55%
+
+=== Round 2 [shm-process] port=50850 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:50850 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765847160000 compact_before=False
+[read-only] read_p50=0.299ms read_p99=0.555ms qps=13837.4 errors=0
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 1858620.0, 'write_p50_ms': 0.832, 'write_p95_ms': 1.401, 'write_p99_ms': 1.699, 'write_max_ms': 5.931, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7773.32, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.69->3.39 VmHWM=62.74MiB srv_cpu_avg=220.49% max=223.28%
+
+=== Round 3 [shm-process] port=34400 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:34400 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765843540000 compact_before=False
+[read-only] read_p50=0.179ms read_p99=0.31ms qps=21072.9 errors=0
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 1866291.4, 'write_p50_ms': 0.761, 'write_p95_ms': 1.39, 'write_p99_ms': 1.686, 'write_max_ms': 19.766, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7844.18, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.25->2.99 VmHWM=59.69MiB srv_cpu_avg=214.31% max=221.31%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 1,711,943.2 | 2.08 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,159.8 | 0 | 0.0 | 3.69→3.47 | 60.29 | CLEAN |
+| 2 | `shm-process` | 1,858,620.0 | 1.70 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,773.3 | 0 | 0.0 | 3.69→3.39 | 62.74 | CLEAN |
+| 3 | `shm-process` | 1,866,291.4 | 1.69 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,844.2 | 0 | 0.0 | 3.25→2.99 | 59.69 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,858,620.000 (77,174.100) | 1,858,620.000 (77,174.100) | +0.000 |
+| `write_p50_ms` | 0.832 (0.060) | 0.832 (0.060) | +0.000 |
+| `write_p95_ms` | 1.401 (0.100) | 1.401 (0.100) | +0.000 |
+| `write_p99_ms` | 1.699 (0.198) | 1.699 (0.198) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,773.320 (342.200) | 7,773.320 (342.200) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 3 | rexdb-flusher:11.28/13.96(x1); rexdb-http-work:197.49/203.35(x64); rexdb-wal-commi:7.3/7.98(x1) | 14491(main):0/0; 14564:0/0 |
+| 2 | `shm-process` | 3 | rexdb-flusher:7.96/8.97(x1); rexdb-http-work:200.6/202.36(x64); rexdb-wal-commi:6.96/6.98(x1) | 16205(main):0/0; 16275:0/0 |
+| 3 | `shm-process` | 2 | rexdb-flusher:8.41/8.85(x1); rexdb-http-work:194.5/202.61(x64); rexdb-wal-commi:7.43/7.97(x1) | 16733(main):0/0; 16804:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 4 | 0 | 0/10 | 0/10 |
+| 2 | `shm-process` | 4 | 0 | 4/10 | 4/10 |
+| 3 | `shm-process` | 3 | 0 | 4/8 | 4/8 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 3 | 218.72 | 221.52 | 221.55 | 2.187/2.216 | 0:52.35/55.56; 1:54.52/64; 2:58.92/60.61; 3:57.64/63 |
+| 2 | `shm-process` | 3 | 220.49 | 222.88 | 223.28 | 2.205/2.233 | 0:47.66/48.98; 1:53.96/54.9; 2:60.46/63.37; 3:51.99/54.9 |
+| 3 | `shm-process` | 2 | 214.31 | 220.61 | 221.31 | 2.143/2.213 | 0:47.92/54; 1:54.33/60.2; 2:54.04/54.08; 3:50.71/59 |
+
+Saved summary JSON -> /root/g_out/e5c_t10_nc/summary.json
+Saved summary MD   -> /root/g_out/e5c_t10_nc/summary.md
+=== E5C tier=10 compact-before-read x3
+[auto-pin] selected server_cpus=0,7,9,12, client_cpus=5,8,10,11
+[arms] filtered to: ['shm-process']
+
+=== Round 1 [shm-process] port=51612 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,7,9,12 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:51612 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 0.848s resp={"inner_compactions":0,"cross_compactions":1,"input_files":9,"output_files":1,"rows_dropped":0,"peak_memory_bytes":14046
+[read-only] 15s readers=4 mode=process query_end_ts=1765847290000 compact_before=True
+[read-only] read_p50=0.27ms read_p99=0.491ms qps=14904.7 errors=0
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 1847278.7, 'write_p50_ms': 0.851, 'write_p95_ms': 1.419, 'write_p99_ms': 1.63, 'write_max_ms': 13.402, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7775.0, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=2.95->2.82 VmHWM=61.13MiB srv_cpu_avg=225.08% max=226.2%
+
+=== Round 2 [shm-process] port=50280 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,7,9,12 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:50280 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 0.864s resp={"inner_compactions":0,"cross_compactions":1,"input_files":9,"output_files":1,"rows_dropped":0,"peak_memory_bytes":14046
+[read-only] 15s readers=4 mode=process query_end_ts=1765846700000 compact_before=True
+[read-only] read_p50=0.243ms read_p99=0.448ms qps=16279.0 errors=0
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 1820339.8, 'write_p50_ms': 0.852, 'write_p95_ms': 1.465, 'write_p99_ms': 1.778, 'write_max_ms': 11.795, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7660.64, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.08->2.61 VmHWM=63.45MiB srv_cpu_avg=222.91% max=231.41%
+
+=== Round 3 [shm-process] port=33746 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,7,9,12 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:33746 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 0.863s resp={"inner_compactions":0,"cross_compactions":1,"input_files":9,"output_files":1,"rows_dropped":0,"peak_memory_bytes":13926
+[read-only] 15s readers=4 mode=process query_end_ts=1765844170000 compact_before=True
+[read-only] read_p50=0.193ms read_p99=0.408ms qps=20044.2 errors=0
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 1685247.6, 'write_p50_ms': 0.948, 'write_p95_ms': 1.633, 'write_p99_ms': 1.92, 'write_max_ms': 12.304, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7055.64, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.0->2.62 VmHWM=61.8MiB srv_cpu_avg=235.33% max=239.13%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,7,9,12`, Client=`5,8,10,11`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 1,847,278.7 | 1.63 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,775.0 | 0 | 0.0 | 2.95→2.82 | 61.13 | CLEAN |
+| 2 | `shm-process` | 1,820,339.8 | 1.78 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,660.6 | 0 | 0.0 | 3.08→2.61 | 63.45 | CLEAN |
+| 3 | `shm-process` | 1,685,247.6 | 1.92 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,055.6 | 0 | 0.0 | 3.0→2.62 | 61.8 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,820,339.800 (81,015.550) | 1,820,339.800 (81,015.550) | +0.000 |
+| `write_p50_ms` | 0.852 (0.048) | 0.852 (0.048) | +0.000 |
+| `write_p95_ms` | 1.465 (0.107) | 1.465 (0.107) | +0.000 |
+| `write_p99_ms` | 1.778 (0.145) | 1.778 (0.145) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,660.640 (359.680) | 7,660.640 (359.680) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 3 | rexdb-flusher:7.93/7.97(x1); rexdb-http-work:205.27/207.27(x64); rexdb-wal-commi:6.94/6.98(x1) | 17158(main):0/0; 17231:0/0 |
+| 2 | `shm-process` | 3 | rexdb-flusher:10.61/14.9(x1); rexdb-http-work:201.03/208.18(x64); rexdb-wal-commi:6.97/7.97(x1) | 17636(main):0/0; 17708:0/0 |
+| 3 | `shm-process` | 3 | rexdb-flusher:8.96/9.94(x1); rexdb-http-work:215.74/222.19(x64); rexdb-wal-commi:6.97/6.98(x1) | 18018(main):0/0; 18090:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 4 | 0 | 4/10 | 4/10 |
+| 2 | `shm-process` | 4 | 0 | 0/10 | 0/10 |
+| 3 | `shm-process` | 4 | 0 | 4/10 | 4/10 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 3 | 225.08 | 226.09 | 226.2 | 2.251/2.262 | 0:62.36/64.36; 7:53.45/56.12; 9:45.62/46.08; 12:59.19/62.75 |
+| 2 | `shm-process` | 3 | 222.91 | 230.88 | 231.41 | 2.229/2.314 | 0:51.67/57; 7:56.83/60.61; 9:53.4/58.76; 12:56.26/63.73 |
+| 3 | `shm-process` | 3 | 235.33 | 238.63 | 239.13 | 2.353/2.391 | 0:59.18/61; 7:59.99/63.64; 9:56.42/58.59; 12:54.85/59 |
+
+Saved summary JSON -> /root/g_out/e5c_t10_c/summary.json
+Saved summary MD   -> /root/g_out/e5c_t10_c/summary.md
+=== E5C tier=30 no-compact x3
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+[arms] filtered to: ['shm-process']
+
+=== Round 1 [shm-process] port=50797 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:50797 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765916260000 compact_before=False
+[read-only] read_p50=0.399ms read_p99=0.949ms qps=9643.1 errors=0
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 1596658.7, 'write_p50_ms': 1.073, 'write_p95_ms': 1.836, 'write_p99_ms': 2.221, 'write_max_ms': 13.892, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 6678.81, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=2.97->2.88 VmHWM=70.73MiB srv_cpu_avg=237.18% max=244.15%
+
+=== Round 2 [shm-process] port=44562 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:44562 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765916440000 compact_before=False
+[read-only] read_p50=0.395ms read_p99=0.861ms qps=10380.2 errors=0
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 1773775.0, 'write_p50_ms': 0.903, 'write_p95_ms': 1.635, 'write_p99_ms': 2.022, 'write_max_ms': 17.986, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7422.01, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.19->2.66 VmHWM=66.32MiB srv_cpu_avg=225.13% max=231.12%
+
+=== Round 3 [shm-process] port=45993 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:45993 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765912790000 compact_before=False
+[read-only] read_p50=0.561ms read_p99=1.208ms qps=7628.9 errors=0
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 1848920.9, 'write_p50_ms': 0.846, 'write_p95_ms': 1.514, 'write_p99_ms': 1.871, 'write_max_ms': 18.182, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7724.45, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=2.6->2.49 VmHWM=66.48MiB srv_cpu_avg=222.23% max=228.26%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 1,596,658.7 | 2.22 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 6,678.8 | 0 | 0.0 | 2.97→2.88 | 70.73 | CLEAN |
+| 2 | `shm-process` | 1,773,775.0 | 2.02 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,422.0 | 0 | 0.0 | 3.19→2.66 | 66.32 | CLEAN |
+| 3 | `shm-process` | 1,848,920.9 | 1.87 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,724.4 | 0 | 0.0 | 2.6→2.49 | 66.48 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,773,775.000 (126,131.100) | 1,773,775.000 (126,131.100) | +0.000 |
+| `write_p50_ms` | 0.903 (0.113) | 0.903 (0.113) | +0.000 |
+| `write_p95_ms` | 1.635 (0.161) | 1.635 (0.161) | +0.000 |
+| `write_p99_ms` | 2.022 (0.175) | 2.022 (0.175) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,422.010 (522.820) | 7,422.010 (522.820) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 14 | rexdb-flusher:9.18/9.97(x1); rexdb-http-work:218.53/228.13(x64); rexdb-wal-commi:7.12/7.97(x1) | 18455(main):0/0; 18526:0/0 |
+| 2 | `shm-process` | 12 | rexdb-flusher:9.13/14.89(x1); rexdb-http-work:206.04/213.18(x64); rexdb-wal-commi:7.14/7.97(x1) | 18990(main):0/0; 19061:0/0 |
+| 3 | `shm-process` | 11 | rexdb-flusher:8.88/9.97(x1); rexdb-http-work:202.84/211.32(x64); rexdb-wal-commi:7.16/7.98(x1) | 19517(main):0/0; 19589:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 15 | 0 | 0/31 | 0/31 |
+| 2 | `shm-process` | 13 | 0 | 0/29 | 0/29 |
+| 3 | `shm-process` | 12 | 0 | 4/27 | 4/27 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 14 | 237.18 | 243.44 | 244.15 | 2.372/2.442 | 0:53.62/68.63; 1:59.22/70.3; 2:58.76/66.99; 3:60.81/67.65 |
+| 2 | `shm-process` | 12 | 225.13 | 229.97 | 231.12 | 2.251/2.311 | 0:48.74/58.16; 1:59.12/68; 2:56.85/64.36; 3:56.16/66.67 |
+| 3 | `shm-process` | 11 | 222.23 | 228.24 | 228.26 | 2.222/2.283 | 0:39.6/54; 1:61.92/67; 2:55.66/63.27; 3:58.72/64.95 |
+
+Saved summary JSON -> /root/g_out/e5c_t30_nc/summary.json
+Saved summary MD   -> /root/g_out/e5c_t30_nc/summary.md
+=== E5C tier=30 compact-before-read x3
+[auto-pin] selected server_cpus=5,10,13,15, client_cpus=2,3,6,9
+[arms] filtered to: ['shm-process']
+
+=== Round 1 [shm-process] port=59180 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 5,10,13,15 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:59180 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 3.066s resp={"inner_compactions":1,"cross_compactions":1,"input_files":29,"output_files":2,"rows_dropped":0,"peak_memory_bytes":4152
+[read-only] 15s readers=4 mode=process query_end_ts=1765908950000 compact_before=True
+[read-only] read_p50=0.265ms read_p99=0.558ms qps=14745.4 errors=0
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 1582022.7, 'write_p50_ms': 1.089, 'write_p95_ms': 1.865, 'write_p99_ms': 2.273, 'write_max_ms': 22.797, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 6634.92, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=2.66->2.81 VmHWM=62.38MiB srv_cpu_avg=238.68% max=246.22%
+
+=== Round 2 [shm-process] port=60834 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 5,10,13,15 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:60834 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 3.117s resp={"inner_compactions":1,"cross_compactions":1,"input_files":29,"output_files":2,"rows_dropped":0,"peak_memory_bytes":4152
+[read-only] 15s readers=4 mode=process query_end_ts=1765909870000 compact_before=True
+[read-only] read_p50=0.3ms read_p99=0.63ms qps=12904.3 errors=0
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 1868153.2, 'write_p50_ms': 0.809, 'write_p95_ms': 1.47, 'write_p99_ms': 1.906, 'write_max_ms': 15.53, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7800.31, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.45->3.48 VmHWM=61.18MiB srv_cpu_avg=212.94% max=226.31%
+
+=== Round 3 [shm-process] port=57935 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 5,10,13,15 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:57935 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 2.983s resp={"inner_compactions":1,"cross_compactions":1,"input_files":29,"output_files":2,"rows_dropped":0,"peak_memory_bytes":4152
+[read-only] 15s readers=4 mode=process query_end_ts=1765911120000 compact_before=True
+[read-only] read_p50=0.405ms read_p99=0.728ms qps=10943.2 errors=0
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 1970757.9, 'write_p50_ms': 0.772, 'write_p95_ms': 1.348, 'write_p99_ms': 1.648, 'write_max_ms': 13.896, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 8237.68, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.74->3.36 VmHWM=62.93MiB srv_cpu_avg=213.7% max=222.24%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`5,10,13,15`, Client=`2,3,6,9`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 1,582,022.7 | 2.27 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 6,634.9 | 0 | 0.0 | 2.66→2.81 | 62.38 | CLEAN |
+| 2 | `shm-process` | 1,868,153.2 | 1.91 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,800.3 | 0 | 0.0 | 3.45→3.48 | 61.18 | CLEAN |
+| 3 | `shm-process` | 1,970,757.9 | 1.65 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 8,237.7 | 0 | 0.0 | 3.74→3.36 | 62.93 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,868,153.200 (194,367.600) | 1,868,153.200 (194,367.600) | +0.000 |
+| `write_p50_ms` | 0.809 (0.159) | 0.809 (0.159) | +0.000 |
+| `write_p95_ms` | 1.470 (0.258) | 1.470 (0.258) | +0.000 |
+| `write_p99_ms` | 1.906 (0.313) | 1.906 (0.313) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,800.310 (801.380) | 7,800.310 (801.380) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 13 | rexdb-flusher:9.12/10.96(x1); rexdb-http-work:220.52/229.27(x64); rexdb-wal-commi:6.9/8.97(x1) | 20147(main):0/0; 20220:0/0 |
+| 2 | `shm-process` | 11 | rexdb-flusher:9.42/15.95(x1); rexdb-http-work:193/201.39(x64); rexdb-wal-commi:7.61/8.97(x1) | 21749(main):0/0; 21822:0/0 |
+| 3 | `shm-process` | 10 | rexdb-flusher:9.16/16.94(x1); rexdb-http-work:194.08/203.31(x64); rexdb-wal-commi:7.47/7.97(x1) | 23795(main):0/0; 23866:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 14 | 0 | 0/27 | 0/27 |
+| 2 | `shm-process` | 12 | 0 | 3/30 | 3/30 |
+| 3 | `shm-process` | 11 | 0 | 4/27 | 4/27 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 13 | 238.68 | 245.61 | 246.22 | 2.387/2.462 | 5:58.81/63.73; 10:56.35/63.64; 13:58.36/64.65; 15:58.36/70.87 |
+| 2 | `shm-process` | 11 | 212.94 | 223.1 | 226.31 | 2.129/2.263 | 5:53.89/62.89; 10:54.35/64.36; 13:54.17/60; 15:52.25/59.6 |
+| 3 | `shm-process` | 10 | 213.7 | 220.44 | 222.24 | 2.137/2.222 | 5:52.25/60.42; 10:51.26/62.75; 13:51.7/63.46; 15:52.02/59.6 |
+
+Saved summary JSON -> /root/g_out/e5c_t30_c/summary.json
+Saved summary MD   -> /root/g_out/e5c_t30_c/summary.md
+=== E5C tier=60 no-compact x3
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+[arms] filtered to: ['shm-process']
+
+=== Round 1 [shm-process] port=34847 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:34847 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766019440000 compact_before=False
+[read-only] read_p50=0.43ms read_p99=0.85ms qps=9568.7 errors=0
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 1794294.0, 'write_p50_ms': 0.926, 'write_p95_ms': 1.577, 'write_p99_ms': 1.885, 'write_max_ms': 18.65, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7512.04, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.0->3.53 VmHWM=62.84MiB srv_cpu_avg=227.93% max=242.21%
+
+=== Round 2 [shm-process] port=44832 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:44832 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766010960000 compact_before=False
+[read-only] read_p50=0.397ms read_p99=0.768ms qps=10731.0 errors=0
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 1979952.6, 'write_p50_ms': 0.787, 'write_p95_ms': 1.353, 'write_p99_ms': 1.667, 'write_max_ms': 16.192, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 8265.68, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.63->3.27 VmHWM=61.96MiB srv_cpu_avg=215.14% max=221.3%
+
+=== Round 3 [shm-process] port=38030 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:38030 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766011770000 compact_before=False
+[read-only] read_p50=0.467ms read_p99=0.926ms qps=9365.0 errors=0
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 1908303.4, 'write_p50_ms': 0.838, 'write_p95_ms': 1.411, 'write_p99_ms': 1.758, 'write_max_ms': 15.946, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7966.4, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.59->3.94 VmHWM=68.02MiB srv_cpu_avg=221.0% max=233.28%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 1,794,294.0 | 1.89 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,512.0 | 0 | 0.0 | 3.0→3.53 | 62.84 | CLEAN |
+| 2 | `shm-process` | 1,979,952.6 | 1.67 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 8,265.7 | 0 | 0.0 | 3.63→3.27 | 61.96 | CLEAN |
+| 3 | `shm-process` | 1,908,303.4 | 1.76 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,966.4 | 0 | 0.0 | 3.59→3.94 | 68.02 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,908,303.400 (92,829.300) | 1,908,303.400 (92,829.300) | +0.000 |
+| `write_p50_ms` | 0.838 (0.070) | 0.838 (0.070) | +0.000 |
+| `write_p95_ms` | 1.411 (0.112) | 1.411 (0.112) | +0.000 |
+| `write_p99_ms` | 1.758 (0.109) | 1.758 (0.109) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,966.400 (376.820) | 7,966.400 (376.820) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 26 | rexdb-flusher:9.42/14.95(x1); rexdb-http-work:209.35/225.28(x64); rexdb-wal-commi:7.17/8.97(x1) | 24406(main):0/0; 24478:0/0 |
+| 2 | `shm-process` | 22 | rexdb-flusher:9.6/15.95(x1); rexdb-http-work:196.13/204.13(x64); rexdb-wal-commi:7.47/8.97(x1) | 25110(main):0/0; 25183:0/0 |
+| 3 | `shm-process` | 23 | rexdb-flusher:9.44/16.95(x1); rexdb-http-work:202.34/214.03(x64); rexdb-wal-commi:7.32/7.98(x1) | 25815(main):0/0; 25888:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 27 | 0 | 0/60 | 0/60 |
+| 2 | `shm-process` | 23 | 0 | 4/59 | 4/59 |
+| 3 | `shm-process` | 24 | 0 | 0/59 | 0/59 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 26 | 227.93 | 240.0 | 242.21 | 2.279/2.422 | 0:49.64/61.39; 1:55.12/69.31; 2:58.62/68.32; 3:59.15/67.33 |
+| 2 | `shm-process` | 22 | 215.14 | 221.13 | 221.3 | 2.151/2.213 | 0:54.51/64.36; 1:49.01/63.64; 2:52.57/60.61; 3:53.12/65 |
+| 3 | `shm-process` | 23 | 221.0 | 232.23 | 233.28 | 2.21/2.333 | 0:53.3/62.38; 1:54.96/65.05; 2:54.61/63.92; 3:52.77/60 |
+
+Saved summary JSON -> /root/g_out/e5c_t60_nc/summary.json
+Saved summary MD   -> /root/g_out/e5c_t60_nc/summary.md
+=== E5C tier=60 compact-before-read x3
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=5,6,7,8
+[arms] filtered to: ['shm-process']
+
+=== Round 1 [shm-process] port=53062 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:53062 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 6.243s resp={"inner_compactions":2,"cross_compactions":1,"input_files":60,"output_files":3,"rows_dropped":0,"peak_memory_bytes":4152
+[read-only] 15s readers=4 mode=process query_end_ts=1766012190000 compact_before=True
+[read-only] read_p50=0.379ms read_p99=0.795ms qps=10352.7 errors=0
+Result [CLEAN] r01/shm-process: metrics={'write_pts_per_sec': 1874664.4, 'write_p50_ms': 0.875, 'write_p95_ms': 1.471, 'write_p99_ms': 1.766, 'write_max_ms': 20.566, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7826.24, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.7->3.76 VmHWM=66.88MiB srv_cpu_avg=225.2% max=232.08%
+
+=== Round 2 [shm-process] port=39949 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:39949 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 6.576s resp={"inner_compactions":2,"cross_compactions":1,"input_files":59,"output_files":3,"rows_dropped":0,"peak_memory_bytes":4152
+[read-only] 15s readers=4 mode=process query_end_ts=1766011120000 compact_before=True
+[read-only] read_p50=0.417ms read_p99=0.843ms qps=9982.5 errors=0
+Result [CLEAN] r02/shm-process: metrics={'write_pts_per_sec': 1864798.1, 'write_p50_ms': 0.867, 'write_p95_ms': 1.507, 'write_p99_ms': 1.815, 'write_max_ms': 24.575, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7782.16, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.5->2.81 VmHWM=64.84MiB srv_cpu_avg=224.53% max=235.29%
+
+=== Round 3 [shm-process] port=53223 dir=/dev/shm/rexdb_bench ===
+Server cmd: taskset -c 0,1,2,3 ./target/release/rexdb-server --data-dir /dev/shm/rexdb_bench --bind 127.0.0.1:53223 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[compact] http=200 in 6.783s resp={"inner_compactions":2,"cross_compactions":1,"input_files":60,"output_files":3,"rows_dropped":0,"peak_memory_bytes":4152
+[read-only] 15s readers=4 mode=process query_end_ts=1766017880000 compact_before=True
+[read-only] read_p50=0.323ms read_p99=0.703ms qps=12014.0 errors=0
+Result [CLEAN] r03/shm-process: metrics={'write_pts_per_sec': 1750732.8, 'write_p50_ms': 0.965, 'write_p95_ms': 1.578, 'write_p99_ms': 1.882, 'write_max_ms': 14.98, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7322.43, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=2.76->2.98 VmHWM=63.06MiB srv_cpu_avg=231.79% max=241.27%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / shm-only）
+
+> 试验进度：3/3 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `shm-only`（交错顺序 `shm-process -> shm-process` × 3 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`5,6,7,8`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `shm-process` | 1,874,664.4 | 1.77 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,826.2 | 0 | 0.0 | 3.7→3.76 | 66.88 | CLEAN |
+| 2 | `shm-process` | 1,864,798.1 | 1.81 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,782.2 | 0 | 0.0 | 3.5→2.81 | 64.84 | CLEAN |
+| 3 | `shm-process` | 1,750,732.8 | 1.88 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,322.4 | 0 | 0.0 | 2.76→2.98 | 63.06 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `shm-process` Median (IQR) | `shm-process` Median (IQR) | 差值 (`shm-process - shm-process`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,864,798.100 (61,965.800) | 1,864,798.100 (61,965.800) | +0.000 |
+| `write_p50_ms` | 0.875 (0.049) | 0.875 (0.049) | +0.000 |
+| `write_p95_ms` | 1.507 (0.054) | 1.507 (0.054) | +0.000 |
+| `write_p99_ms` | 1.815 (0.058) | 1.815 (0.058) | +0.000 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,782.160 (251.905) | 7,782.160 (251.905) | +0.000 |
+
+> CLEAN 样本数：`shm-process` = 3/3，`shm-process` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `shm-process` | 24 | rexdb-flusher:9.46/14.89(x1); rexdb-http-work:206.32/218.13(x64); rexdb-wal-commi:7.34/7.98(x1) | 26542(main):0/0; 26615:0/0 |
+| 2 | `shm-process` | 24 | rexdb-flusher:9.34/15.95(x1); rexdb-http-work:205.73/217.35(x64); rexdb-wal-commi:7.31/7.98(x1) | 27337(main):0/0; 27411:0/0 |
+| 3 | `shm-process` | 26 | rexdb-flusher:9.27/11.9(x1); rexdb-http-work:213.1/225.3(x64); rexdb-wal-commi:7.43/8.97(x1) | 30661(main):0/0; 30732:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `shm-process` | 25 | 0 | 0/61 | 0/61 |
+| 2 | `shm-process` | 25 | 0 | 4/60 | 4/60 |
+| 3 | `shm-process` | 27 | 0 | 0/59 | 0/59 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `shm-process` | 24 | 225.2 | 231.08 | 232.08 | 2.252/2.321 | 0:53.8/63; 1:54.04/64.58; 2:55.38/64.36; 3:55.27/68 |
+| 2 | `shm-process` | 24 | 224.53 | 233.14 | 235.29 | 2.245/2.353 | 0:52.76/61.62; 1:52.93/62; 2:55.3/63.37; 3:59.34/70 |
+| 3 | `shm-process` | 26 | 231.79 | 238.24 | 241.27 | 2.318/2.413 | 0:55.94/68; 1:58.3/68; 2:56.47/63.64; 3:55.72/69.31 |
+
+Saved summary JSON -> /root/g_out/e5c_t60_c/summary.json
+Saved summary MD   -> /root/g_out/e5c_t60_c/summary.md
+G_DONE
