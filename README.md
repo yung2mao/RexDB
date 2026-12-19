@@ -239,13 +239,21 @@ curl -s 127.0.0.1:6655/health
 
 ## 基准测试参考
 
-详细压测方案见 `docs/PERF_TEST_PLAN.md`，最新第 5 轮性能回归实测报告见 `reports/2026-12-17-perf-retest-round5-report.md`（测试环境为共享 Linux 主机，256 MB 内存预算，测试后宿主机 `loadavg` 达 `7.48`）：
+以下为干净 Linux 测试机的最终实测数据（零丢数、零读失败）：16 核 AMD EPYC 7543 / 31 GiB / xfs / CentOS 7，服务端绑定 4 核、客户端绑定 4 核，多进程压测客户端，256 MB 内存预算（`max_memory_mb = 256`）。服务端版本为任务 H 优化版（F1 脏桶合并扫描 + F6 按大小分层 Compaction，commit `87de9ef`，已合入本轮收口 `master`）。读指标按 `LAST`（单序列最新值）与 `AGG`（`GROUP BY TIME` 聚合曲线）拆分口径分别给出。
 
-| 基准场景 | 实测核心指标 | 数据完整性 / 内存表现 |
+**B2 纯写基准**（HTTP Keep-Alive，480 万点/轮，7 轮中位；详见 `reports/2026-12-19-clean-machine-perf-report.md`）：
+
+| 介质 | 写吞吐（中位） | 写延迟 P99 |
 |---|---|---|
-| B2 HTTP Keep-Alive 写入（480 万点/轮，5 轮中位） | **1,582,993 点/秒**，P50 `3.28 ms` / P95 `7.44 ms` / P99 **`30.15 ms`** | 0 errors / 0 rejected，VmHWM `109–116 MiB` |
-| B4 混合读写（120s，6 写 + 4 读 + 15s 周期 Compaction） | 写 **356,451 点/秒**（P99 `93.53 ms`），读 **2,697 QPS**（P99 **`7.65 ms`**） | 0 errors / 0 rejected，`active_files=11`，VmHWM `183.4 MiB` |
-| 16 MB 极低内存长稳浸泡（`edge_memory_soak`） | 持续刷盘与 Compaction 零 OOM | Linux RSS 稳定 `8.2–8.4 MiB` |
+| 真实盘（xfs） | **1.77M 点/秒** | `15.87 ms` |
+| 内存盘（/dev/shm） | **2.01M 点/秒** | — |
+
+**B4 混合读写基准**（120s，6 写 + 4 读 + 15s 周期 Compaction，F1+F6 优化后；详见 `reports/2026-12-19-taskH-ab-validation.md`）：
+
+| 介质 | 写吞吐 | LAST 读 P99 | AGG 聚合读 P99 |
+|---|---|---|---|
+| 真实盘（xfs） | >1M 点/秒 | `~4.53 ms` | **`9.45 ms`**（优化前 19.37 ms，-51.2%） |
+| 内存盘（/dev/shm） | 1.055M 点/秒 | `9.77 ms` | **`21.79 ms`**（优化前 42.93 ms，-49.2%） |
 
 在独立无噪声测试机上可直接复用压测入口复测：
 
