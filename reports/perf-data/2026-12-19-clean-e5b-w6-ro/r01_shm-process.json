@@ -1,0 +1,109 @@
+{
+  "mode": "mixed",
+  "client_mode": "process",
+  "writers": 6,
+  "readers": 4,
+  "client_worker_terminated": 0,
+  "duration_sec": 120.225,
+  "write": {
+    "verified_written_rows": 19483100,
+    "total_points": 116898600,
+    "throughput_pts_per_sec": 972333.6,
+    "errors": 0,
+    "rejected_items": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 194831,
+      "avg_ms": 3.324,
+      "p50_ms": 2.688,
+      "p95_ms": 7.772,
+      "p99_ms": 13.568,
+      "max_ms": 55.338
+    },
+    "frontier_ts_ms": 1766142520000,
+    "data_time_rate_x": 2729.22
+  },
+  "read": {
+    "qps": 578.6,
+    "errors": 0,
+    "failure_counts": {
+      "timeout": 0,
+      "conn_reset": 0,
+      "conn_refused": 0,
+      "http_4xx": 0,
+      "http_5xx": 0,
+      "other": 0
+    },
+    "latency": {
+      "count": 69562,
+      "avg_ms": 6.894,
+      "p50_ms": 2.161,
+      "p95_ms": 27.272,
+      "p99_ms": 43.552,
+      "max_ms": 107.117
+    },
+    "query_window": {
+      "mode": "sliding",
+      "span_ms": 86400000,
+      "end_ts_first": 1765814400000,
+      "end_ts_last": 1766142520000,
+      "end_ts_max": 1766142520000
+    },
+    "last": {
+      "count": 34781,
+      "qps": 289.3,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 34781,
+        "avg_ms": 1.675,
+        "p50_ms": 0.938,
+        "p95_ms": 5.398,
+        "p99_ms": 11.904,
+        "max_ms": 45.053
+      }
+    },
+    "agg": {
+      "count": 34781,
+      "qps": 289.3,
+      "errors": 0,
+      "failure_counts": {
+        "timeout": 0,
+        "conn_reset": 0,
+        "conn_refused": 0,
+        "http_4xx": 0,
+        "http_5xx": 0,
+        "other": 0
+      },
+      "latency": {
+        "count": 34781,
+        "avg_ms": 12.113,
+        "p50_ms": 9.528,
+        "p95_ms": 34.206,
+        "p99_ms": 49.625,
+        "max_ms": 107.117
+      }
+    }
+  },
+  "failures": [],
+  "failures_total": 0,
+  "failures_truncated": false,
+  "metrics_after": null,
+  "files_target": null,
+  "stop_reason": "deadline",
+  "active_files_at_stop": null
+}

@@ -1,0 +1,2 @@
+RexDB server listening on http://127.0.0.1:48776 (data_dir=/tmp/rexdb_bench_disk, max_memory=256MB, auth=false, console=false, compact_interval=30s, ttl_interval=0s, max_rps_per_tenant=None)
+rexdb-server: shutdown signal received, closing listener and draining in-flight requests (grace 8s)
