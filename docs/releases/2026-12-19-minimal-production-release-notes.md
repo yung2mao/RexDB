@@ -1,6 +1,6 @@
-# RexDB 最小生产版本发布说明（2026-12-19）
+# RexDB v0.1.0 最小生产版本发布说明（2026-12-19）
 
-本轮收口基线：生产加固第一轮（H1~H10）、`#F0-1`、任务 H 读路径优化（`feat/read-path-f1-f6` @ `87de9ef`）及其复测报告均已合入 `master`（合入序列至 `5598567`，文档收口提交紧随其后）。发布 tag 待主人确认后另行打标。
+本轮发布版本：**`v0.1.0`**。生产加固第一轮（H1~H10）、`#F0-1`、任务 H 读路径优化（`feat/read-path-f1-f6` @ `87de9ef`）及其复测报告均已合入 `master`，经主人确认正式发布 `v0.1.0`。
 
 ## 1. 本轮交付基线与核心变更
 
@@ -27,8 +27,9 @@
 5. **systemd 版本要求**：`deploy/rexdb.service` 的 `MemoryHigh`/`MemoryMax` 需 systemd ≥ 231，`ReadWritePaths` 与 `ProtectSystem` 加固建议 ≥ 240；CentOS 7（systemd 219）下 `systemd-analyze verify` 提示 Unknown lvalue 且指令被忽略，不影响正常运行与优雅停机。
 6. **查询语义边界**：`SELECT LAST(col)` 忽略 `WHERE` 子句（恒返回序列最新点，按时间取数请用 `GROUP BY TIME` 曲线查询）；`GROUP BY TIME(...)` 当前支持 `1m`/`5m`/`15m`/`1h` 四档窗口。
 
-## 4. 待主人确认项
+## 4. 发布决议与环境说明（2026-12-19 主人确认）
 
-1. 测试机密码轮换（测试环境账号口令是否轮换、何时执行）。
-2. `scripts/setup_ocu_gemini.ps1` 去留（当前保持未跟踪）。
-3. 是否打发布 tag（本轮**未打任何 tag**，待主人确认后执行）。
+1. **正式发布 `v0.1.0`**：已按主人确认在 `master` 打附注标签 `v0.1.0`。
+2. **接受 Docker 暂 SKIP**：测试机 Docker 镜像源不可达导致 F5/E4 跳过，由主人择机补齐环境缺项后再补跑。
+3. **环境清理与测试机规范**：已清理本地未跟踪脚本 `scripts/setup_ocu_gemini.ps1` 及远程测试机历史残留文件；未来测试机文件统一在 `/home/tests/<project>`（本项目 `/home/tests/RexDB`）下管理，详见 `docs/specs/test-machine-conventions.md`。
+4. **安全提示**：测试机 `root` 密码由主人择机轮换。
