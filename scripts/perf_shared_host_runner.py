@@ -45,7 +45,7 @@ Server-process CPU sampling (record-only; NEVER affects CLEAN/DIRTY verdicts):
   load_delta, integrity errors/rejected) and their thresholds are unchanged.
 
 active_files sampling (record-only; NEVER affects CLEAN/DIRTY):
-  On the same 1-second cadence the runner polls GET /api/v1/metrics for
+  On the same 1-second cadence the runner polls GET /health for
   `active_files` during the trial window and stores the per-second series plus
   first/last/min/max under the trial's `noise.active_files`. A failed metrics
   request only increments `noise.active_files.sample_errors`; it never fails the
@@ -688,10 +688,10 @@ class ServerCpuSampler:
 
 
 class ActiveFilesSampler:
-    """Per-second GET /api/v1/metrics poller collecting `active_files` (record-only).
+    """Per-second GET /health poller collecting `active_files` (record-only).
 
     Runs on the same 1-second cadence as ServerCpuSampler, inside the trial
-    window only. A failed or non-200 metrics request only increments
+    window only. A failed or non-200 health request only increments
     `sample_errors` -- it never fails the trial and never affects CLEAN/DIRTY.
     The per-second series is returned verbatim in `series` so raw data survives
     in the per-round record; `metrics_after` handling is untouched.
@@ -713,7 +713,7 @@ class ActiveFilesSampler:
     def _fetch_active_files(self) -> Optional[int]:
         try:
             conn = http.client.HTTPConnection(self.host, self.port, timeout=2.0)
-            conn.request("GET", "/api/v1/metrics")
+            conn.request("GET", "/health")
             resp = conn.getresponse()
             data = resp.read()
             conn.close()
@@ -1630,7 +1630,7 @@ def render_markdown(
         "归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。"
     )
     lines.append(
-        "- `noise.active_files`：试验窗口内每秒请求一次 `GET /api/v1/metrics` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。"
+        "- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。"
         "字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；"
         "逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。"
     )
