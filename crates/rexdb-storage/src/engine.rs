@@ -15,7 +15,10 @@ use rexdb_file::{
 };
 use rexdb_schema::{DeviceEntry, SchemaCatalog, SchemaConfig, TemplateId};
 
-use crate::compaction::{execute_compaction_task, plan_compactions, CompactionStats, CompactionTask};
+use crate::compaction::{
+    execute_compaction_task, plan_compactions, plan_full_compactions, CompactionStats,
+    CompactionTask,
+};
 use crate::guard::{ClockSkewConfig, DiskGuard, DiskGuardConfig, DiskMode};
 use crate::manifest::{FileMeta, Manifest, VersionEdit};
 use crate::memtable::{ColumnDataPoint, ShardedMemTable};
@@ -23,6 +26,84 @@ use crate::reader_cache::{FileGuard, PendingUnlinks, ReaderCache, Version};
 use crate::tombstone::{Tombstone, TombstoneStore};
 use crate::ttl::{TtlPolicy, TtlReclaimStats};
 use crate::wal::{GroupCommitWal, WalStats, WalSyncMode};
+
+/// Maximum number of adjacent dirty base buckets coalesced into a single `query_range` scan (F1).
+const MAX_DIRTY_SPAN_BUCKETS: usize = 64;
+/// Hard ceiling on estimated raw points per coalesced dirty-bucket span (~1 MiB at 16 B/point),
+/// keeping `QueryExecutionPool` reservations bounded on 16–256 MB edge devices.
+const MAX_DIRTY_SPAN_POINTS: u64 = 65_536;
+/// Conservative byte estimate per numeric `(timestamp, value)` point for `QueryExecutionPool`.
+const DIRTY_SPAN_BYTES_PER_POINT: usize = 16;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DirtyBucketSpan {
+    /// Strictly ascending, contiguous aligned base bucket timestamps (`step = base_step`).
+    buckets: Vec<Timestamp>,
+    /// Inclusive clamped scan start (`buckets[0].max(start_ts)`).
+    span_start: Timestamp,
+    /// Inclusive clamped scan end (`(buckets.last() + base_step - 1).min(end_ts)`).
+    span_end: Timestamp,
+    /// Estimated raw points across all sources contributing to this span.
+    est_points: u64,
+}
+
+/// Coalesces sorted dirty base buckets into contiguous time intervals capped by both
+/// `max_buckets` and `max_points` so each contiguous run issues a single `query_range`
+/// without over-reserving `QueryExecutionPool`.
+///
+/// Returns `(coalesced_spans, out_of_range_buckets)` where `out_of_range_buckets` have
+/// an empty intersection with `[start_ts, end_ts]` and should be removed from `merged_base`.
+fn coalesce_dirty_buckets(
+    dirty_buckets: &BTreeSet<Timestamp>,
+    merged_base: &BTreeMap<Timestamp, RollupBucket>,
+    base_step: i64,
+    start_ts: Timestamp,
+    end_ts: Timestamp,
+    max_buckets: usize,
+    max_points: u64,
+) -> (Vec<DirtyBucketSpan>, Vec<Timestamp>) {
+    let max_buckets = max_buckets.max(1);
+    let max_points = max_points.max(1);
+    let mut spans: Vec<DirtyBucketSpan> = Vec::new();
+    let mut out_of_range: Vec<Timestamp> = Vec::new();
+
+    for &bts in dirty_buckets {
+        let b_start = bts.max(start_ts);
+        let b_end = bts.saturating_add(base_step - 1).min(end_ts);
+        if b_start > b_end {
+            out_of_range.push(bts);
+            continue;
+        }
+        let pts = merged_base.get(&bts).map_or(0, |b| b.count);
+
+        let can_extend = spans.last().is_some_and(|last| {
+            let is_adjacent = last
+                .buckets
+                .last()
+                .and_then(|&prev| prev.checked_add(base_step))
+                == Some(bts);
+            is_adjacent
+                && last.buckets.len() < max_buckets
+                && last.est_points.saturating_add(pts) <= max_points
+        });
+
+        if can_extend {
+            let last = spans.last_mut().unwrap();
+            last.buckets.push(bts);
+            last.span_end = b_end;
+            last.est_points = last.est_points.saturating_add(pts);
+        } else {
+            spans.push(DirtyBucketSpan {
+                buckets: vec![bts],
+                span_start: b_start,
+                span_end: b_end,
+                est_points: pts,
+            });
+        }
+    }
+
+    (spans, out_of_range)
+}
 
 #[derive(Debug, Clone)]
 pub struct EngineConfig {
@@ -958,17 +1039,35 @@ impl RexEngine {
         self.core.flush_with_wal_cap(None)
     }
 
-    /// Runs Inner-Space (small Seq merge) and Cross-Space (Unseq + Seq merge) compaction,
-    /// physically purging deleted (`.del`) and expired (`expired_watermark`) points.
-    /// Automatically pauses when `DiskGuard` is in `Degraded` or `ReadOnly` mode.
+    /// Runs size-tiered Inner-Space / Cross-Space compaction (F6), preferring to merge smaller
+    /// recent files together and folding into older large files only once the tier size-ratio
+    /// threshold is met. Physically purges deleted (`.del`) and expired (`expired_watermark`)
+    /// points from compacted files. Automatically pauses when `DiskGuard` is in `Degraded` or
+    /// `ReadOnly` mode.
     pub fn compact(&self) -> Result<CompactionStats> {
+        self.compact_with_planner(false)
+    }
+
+    /// Runs full-partition compaction (used by explicit manual `POST /api/v1/admin/compact`),
+    /// compacting every partition with `>= 2` files or any Unseq file down to a single clean
+    /// Seq `.rxf` file per partition. Automatically pauses when `DiskGuard` is in `Degraded` or
+    /// `ReadOnly` mode.
+    pub fn compact_full(&self) -> Result<CompactionStats> {
+        self.compact_with_planner(true)
+    }
+
+    fn compact_with_planner(&self, full: bool) -> Result<CompactionStats> {
         if self.disk_mode() != DiskMode::Normal {
             return Ok(CompactionStats::default());
         }
         let _guard = self.compaction_lock.lock().unwrap();
 
         let files_snapshot = self.core.manifest.lock().unwrap().state.files.clone();
-        let tasks = plan_compactions(&files_snapshot, 2);
+        let tasks = if full {
+            plan_full_compactions(&files_snapshot, 2)
+        } else {
+            plan_compactions(&files_snapshot, 2)
+        };
         if tasks.is_empty() {
             return Ok(CompactionStats::default());
         }
@@ -1500,19 +1599,35 @@ impl RexEngine {
             }
         }
 
-        // Exact raw-page recomputation ONLY for the tiny set of dirty / boundary buckets
-        for dirty_bts in dirty_base_buckets {
-            let b_start = dirty_bts.max(start_ts);
-            let b_end = dirty_bts.saturating_add(base_step - 1).min(end_ts);
-            if b_start > b_end {
-                merged_base.remove(&dirty_bts);
-                continue;
+        // F1: Coalesce adjacent dirty / boundary buckets into bounded contiguous intervals,
+        // issuing one `query_range` per span instead of re-scanning all overlapping files per bucket.
+        if !dirty_base_buckets.is_empty() {
+            let max_points = self.dirty_span_max_points();
+            let (spans, out_of_range) = coalesce_dirty_buckets(
+                &dirty_base_buckets,
+                &merged_base,
+                base_step,
+                start_ts,
+                end_ts,
+                MAX_DIRTY_SPAN_BUCKETS,
+                max_points,
+            );
+            for oob_bts in out_of_range {
+                merged_base.remove(&oob_bts);
             }
-            let exact = self.compute_exact_rollup(device_path, col_id, base_gran, b_start, b_end)?;
-            if let Some(clean_bucket) = exact.into_iter().find(|b| b.bucket_ts == dirty_bts) {
-                merged_base.insert(dirty_bts, clean_bucket);
-            } else {
-                merged_base.remove(&dirty_bts);
+            for span in spans {
+                self.recompute_dirty_span(
+                    device_path,
+                    col_id,
+                    base_gran,
+                    base_step,
+                    start_ts,
+                    end_ts,
+                    span.span_start,
+                    span.span_end,
+                    &span.buckets,
+                    &mut merged_base,
+                )?;
             }
         }
 
@@ -1528,14 +1643,103 @@ impl RexEngine {
         }
     }
 
-    fn compute_exact_rollup(
+    /// Computes the per-span point ceiling from `QueryExecutionPool` so coalesced dirty-bucket
+    /// scans never over-reserve memory on 16–256 MB edge devices (or tight test budgets).
+    fn dirty_span_max_points(&self) -> u64 {
+        let query_pool_limit = self
+            .memory_pool
+            .pool_limit_bytes(MemoryPoolKind::QueryExecution);
+        let budget_points = (query_pool_limit / 4 / DIRTY_SPAN_BYTES_PER_POINT) as u64;
+        budget_points.clamp(1, MAX_DIRTY_SPAN_POINTS)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn recompute_dirty_span(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        base_gran: RollupGranularity,
+        base_step: i64,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+        span_start: Timestamp,
+        span_end: Timestamp,
+        buckets: &[Timestamp],
+        merged_base: &mut BTreeMap<Timestamp, RollupBucket>,
+    ) -> Result<()> {
+        debug_assert!(!buckets.is_empty());
+        if span_start > span_end {
+            for &bts in buckets {
+                merged_base.remove(&bts);
+            }
+            return Ok(());
+        }
+
+        match self.compute_exact_rollup_map(device_path, col_id, base_gran, span_start, span_end) {
+            Ok(exact_buckets) => {
+                for &dirty_bts in buckets {
+                    if let Some(clean_bucket) = exact_buckets.get(&dirty_bts) {
+                        merged_base.insert(dirty_bts, *clean_bucket);
+                    } else {
+                        merged_base.remove(&dirty_bts);
+                    }
+                }
+                Ok(())
+            }
+            Err(RexError::MemoryLimitExceeded { .. })
+                if buckets.len() > 1
+                    && self.memory_pool.watermark_level() < WatermarkLevel::CircuitBreak95 =>
+            {
+                // Under transient QueryExecutionPool contention, split the span in half so
+                // coalescing never turns a feasible per-bucket scan into a spurious OOM error.
+                let mid = buckets.len() / 2;
+                let left = &buckets[..mid];
+                let right = &buckets[mid..];
+                let left_start = left[0].max(start_ts);
+                let left_end = left[left.len() - 1]
+                    .saturating_add(base_step - 1)
+                    .min(end_ts);
+                let right_start = right[0].max(start_ts);
+                let right_end = right[right.len() - 1]
+                    .saturating_add(base_step - 1)
+                    .min(end_ts);
+                self.recompute_dirty_span(
+                    device_path,
+                    col_id,
+                    base_gran,
+                    base_step,
+                    start_ts,
+                    end_ts,
+                    left_start,
+                    left_end,
+                    left,
+                    merged_base,
+                )?;
+                self.recompute_dirty_span(
+                    device_path,
+                    col_id,
+                    base_gran,
+                    base_step,
+                    start_ts,
+                    end_ts,
+                    right_start,
+                    right_end,
+                    right,
+                    merged_base,
+                )
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    fn compute_exact_rollup_map(
         &self,
         device_path: &str,
         col_id: ColumnId,
         granularity: RollupGranularity,
         start_ts: Timestamp,
         end_ts: Timestamp,
-    ) -> Result<Vec<RollupBucket>> {
+    ) -> Result<BTreeMap<Timestamp, RollupBucket>> {
         let (ts_vec, col_data) = self.query_range(device_path, col_id, start_ts, end_ts)?;
         let step = granularity.as_ms();
         let mut exact: BTreeMap<Timestamp, RollupBucket> = BTreeMap::new();
@@ -1555,7 +1759,21 @@ impl RexEngine {
                     .or_insert_with(|| RollupBucket::new(bts, ts, val));
             }
         }
-        Ok(exact.into_values().collect())
+        Ok(exact)
+    }
+
+    fn compute_exact_rollup(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        granularity: RollupGranularity,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<Vec<RollupBucket>> {
+        Ok(self
+            .compute_exact_rollup_map(device_path, col_id, granularity, start_ts, end_ts)?
+            .into_values()
+            .collect())
     }
 
     pub fn active_file_count(&self) -> usize {
@@ -3153,5 +3371,725 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
+    }
+
+    fn assert_buckets_exact_eq(actual: &[RollupBucket], expected: &[RollupBucket], ctx: &str) {
+        assert_eq!(
+            actual.len(),
+            expected.len(),
+            "{ctx}: bucket count mismatch (actual={} expected={})",
+            actual.len(),
+            expected.len()
+        );
+        for (idx, (a, e)) in actual.iter().zip(expected.iter()).enumerate() {
+            assert_eq!(a.bucket_ts, e.bucket_ts, "{ctx}[{idx}] bucket_ts");
+            assert_eq!(a.count, e.count, "{ctx}[{idx}] count");
+            assert_eq!(a.first_ts, e.first_ts, "{ctx}[{idx}] first_ts");
+            assert_eq!(a.last_ts, e.last_ts, "{ctx}[{idx}] last_ts");
+            assert_eq!(
+                a.sum.to_bits(),
+                e.sum.to_bits(),
+                "{ctx}[{idx}] sum mismatch: actual={} expected={}",
+                a.sum,
+                e.sum
+            );
+            assert_eq!(
+                a.min_v.to_bits(),
+                e.min_v.to_bits(),
+                "{ctx}[{idx}] min_v mismatch: actual={} expected={}",
+                a.min_v,
+                e.min_v
+            );
+            assert_eq!(
+                a.max_v.to_bits(),
+                e.max_v.to_bits(),
+                "{ctx}[{idx}] max_v mismatch: actual={} expected={}",
+                a.max_v,
+                e.max_v
+            );
+            assert_eq!(
+                a.avg().to_bits(),
+                e.avg().to_bits(),
+                "{ctx}[{idx}] avg mismatch: actual={} expected={}",
+                a.avg(),
+                e.avg()
+            );
+            assert_eq!(
+                a.first_v.to_bits(),
+                e.first_v.to_bits(),
+                "{ctx}[{idx}] first_v mismatch: actual={} expected={}",
+                a.first_v,
+                e.first_v
+            );
+            assert_eq!(
+                a.last_v.to_bits(),
+                e.last_v.to_bits(),
+                "{ctx}[{idx}] last_v mismatch: actual={} expected={}",
+                a.last_v,
+                e.last_v
+            );
+        }
+    }
+
+    #[test]
+    fn test_f1_coalesce_dirty_buckets_splitting_and_boundaries() {
+        let step = RollupGranularity::OneMin.as_ms(); // 60_000
+        let base: i64 = 1_765_843_200_000; // aligned to 1m/15m/1h
+
+        let mut merged_base: BTreeMap<Timestamp, RollupBucket> = BTreeMap::new();
+        let mut dirty: BTreeSet<Timestamp> = BTreeSet::new();
+        // Run 1: buckets 0, 1, 2, 3, 4 (5 adjacent buckets, 30 pts each)
+        for i in 0..5i64 {
+            let bts = base + i * step;
+            let mut b = RollupBucket::new(bts, bts, 1.0);
+            b.count = 30;
+            merged_base.insert(bts, b);
+            dirty.insert(bts);
+        }
+        // Gap at bucket 5 (clean bucket)
+        // Run 2: buckets 6, 7 (bucket 6 has 120 pts > max_points=100, bucket 7 has 20 pts)
+        let b6 = base + 6 * step;
+        let mut rb6 = RollupBucket::new(b6, b6, 1.0);
+        rb6.count = 120;
+        merged_base.insert(b6, rb6);
+        dirty.insert(b6);
+
+        let b7 = base + 7 * step;
+        let mut rb7 = RollupBucket::new(b7, b7, 1.0);
+        rb7.count = 20;
+        merged_base.insert(b7, rb7);
+        dirty.insert(b7);
+
+        // Out-of-range bucket 9 (starts after query end_ts)
+        let b9 = base + 9 * step;
+        merged_base.insert(b9, RollupBucket::new(b9, b9, 1.0));
+        dirty.insert(b9);
+
+        let start_ts = base + 15_000; // straddles bucket 0
+        let end_ts = b7 + 40_000; // straddles bucket 7
+
+        // max_buckets = 3, max_points = 100:
+        // - Run 1 (5 buckets * 30 pts): [0, 1, 2] (90 pts, capped by max_buckets=3), then [3, 4] (60 pts)
+        // - Gap at 5 separates Run 2
+        // - Run 2: [6] (120 pts > 100 -> standalone single-bucket span), then [7] (20 pts)
+        // - Bucket 9 is out-of-range
+        let (spans, oob) =
+            coalesce_dirty_buckets(&dirty, &merged_base, step, start_ts, end_ts, 3, 100);
+        assert_eq!(oob, vec![b9]);
+        assert_eq!(spans.len(), 4);
+
+        assert_eq!(spans[0].buckets, vec![base, base + step, base + 2 * step]);
+        assert_eq!(spans[0].span_start, start_ts);
+        assert_eq!(spans[0].span_end, base + 3 * step - 1);
+        assert_eq!(spans[0].est_points, 90);
+
+        assert_eq!(spans[1].buckets, vec![base + 3 * step, base + 4 * step]);
+        assert_eq!(spans[1].span_start, base + 3 * step);
+        assert_eq!(spans[1].span_end, base + 5 * step - 1);
+        assert_eq!(spans[1].est_points, 60);
+
+        assert_eq!(spans[2].buckets, vec![b6]);
+        assert_eq!(spans[2].span_start, b6);
+        assert_eq!(spans[2].span_end, b6 + step - 1);
+        assert_eq!(spans[2].est_points, 120);
+
+        assert_eq!(spans[3].buckets, vec![b7]);
+        assert_eq!(spans[3].span_start, b7);
+        assert_eq!(spans[3].span_end, end_ts);
+        assert_eq!(spans[3].est_points, 20);
+
+        // Also test max_points splitting (max_buckets=64, max_points=65 -> splits 30+30=60, then 30+30=60, then 30)
+        let (pt_spans, _) =
+            coalesce_dirty_buckets(&dirty, &merged_base, step, start_ts, end_ts, 64, 65);
+        assert_eq!(pt_spans.len(), 5);
+        assert_eq!(pt_spans[0].buckets, vec![base, base + step]);
+        assert_eq!(pt_spans[1].buckets, vec![base + 2 * step, base + 3 * step]);
+        assert_eq!(pt_spans[2].buckets, vec![base + 4 * step]);
+        assert_eq!(pt_spans[3].buckets, vec![b6]);
+        assert_eq!(pt_spans[4].buckets, vec![b7]);
+    }
+
+    #[test]
+    fn test_f1_dirty_bucket_coalesced_scan_exact_equivalence() {
+        let dir = std::env::temp_dir().join("rexdb_f1_coalesced_exact_eq");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000; // aligned to 1h (also 1m, 5m, 15m)
+        let dev = "root.f1.inv01";
+
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, dev).unwrap();
+
+        // File 1 (Seq): 90 minutes (minutes 0..90), 4 points per minute including exact bucket
+        // boundaries (offset 0, 15s, 45s, 59_999ms).
+        let mut ts_f1 = Vec::new();
+        let mut pw_f1 = Vec::new();
+        let mut en_f1 = Vec::new();
+        for m in 0..90i64 {
+            let b = base_ts + m * 60_000;
+            for (k, off) in [0i64, 15_000, 45_000, 59_999].into_iter().enumerate() {
+                ts_f1.push(b + off);
+                pw_f1.push(10.0 + (m as f64) * 0.5 + (k as f64) * 1.25);
+                en_f1.push(1000.0 + (m as f64) * 2.0 + (k as f64) * 0.1);
+            }
+        }
+        engine
+            .write_batch(
+                dev,
+                ts_f1,
+                vec![(0, ColumnData::Float64(pw_f1)), (1, ColumnData::Float64(en_f1))],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+
+        // File 2 (Unseq): overlaps minutes 0..75 (75 adjacent dirty 1m buckets > MAX_DIRTY_SPAN_BUCKETS=64!)
+        // with BOTH duplicate-timestamp overwrites at bucket edges AND new interleaved timestamps.
+        // Leaves minutes 75..80 completely clean, then creates a second dirty run at minutes 80..88.
+        let mut ts_f2 = Vec::new();
+        let mut pw_f2 = Vec::new();
+        let mut en_f2 = Vec::new();
+        for m in (0..75i64).chain(80..88i64) {
+            let b = base_ts + m * 60_000;
+            // Overwrite exact start (0ms), add new point (30s), overwrite exact end (59_999ms)
+            for (off, val) in [
+                (0i64, -5.0 - (m as f64) * 0.1),
+                (30_000i64, 500.0 + (m as f64) * 0.3),
+                (59_999i64, 99.5 + (m as f64) * 0.2),
+            ] {
+                ts_f2.push(b + off);
+                pw_f2.push(val);
+                en_f2.push(2000.0 + (m as f64));
+            }
+        }
+        engine
+            .write_batch(
+                dev,
+                ts_f2,
+                vec![(0, ColumnData::Float64(pw_f2)), (1, ColumnData::Float64(en_f2))],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+
+        // Active MemTable (unflushed): overwrites timestamps inside minutes 5..10 and 82..84,
+        // plus adds a brand-new point inside clean minute 77.
+        let mut ts_mem = Vec::new();
+        let mut pw_mem = Vec::new();
+        let mut en_mem = Vec::new();
+        for m in (5..10i64).chain(82..84i64) {
+            let b = base_ts + m * 60_000;
+            ts_mem.push(b + 15_000);
+            pw_mem.push(-100.25 + (m as f64));
+            en_mem.push(3000.0 + (m as f64));
+            ts_mem.push(b + 59_999);
+            pw_mem.push(777.75 + (m as f64));
+            en_mem.push(3100.0 + (m as f64));
+        }
+        ts_mem.push(base_ts + 77 * 60_000 + 20_000);
+        pw_mem.push(42.42);
+        en_mem.push(3200.0);
+        engine
+            .write_batch(
+                dev,
+                ts_mem,
+                vec![
+                    (0, ColumnData::Float64(pw_mem)),
+                    (1, ColumnData::Float64(en_mem)),
+                ],
+            )
+            .unwrap();
+
+        // Query with boundary-straddling start_ts and end_ts across all 4 granularities.
+        // Also test a window where the trailing straddling bucket has NO points inside [q_start, q_end].
+        let windows = [
+            (base_ts, base_ts + 90 * 60_000),
+            (base_ts + 10_000, base_ts + 87 * 60_000 + 25_000),
+            // Minute 0 has points at 0, 15s, 30s, 45s, 59_999ms; minute 89 has points at 0..59_999ms;
+            // window starting at minute 0 + 59_999ms and ending at minute 88 + 10_000ms tests tight edges.
+            (base_ts + 59_999, base_ts + 88 * 60_000 + 10_000),
+        ];
+
+        for &(q_start, q_end) in &windows {
+            for gran in [
+                RollupGranularity::OneMin,
+                RollupGranularity::FiveMin,
+                RollupGranularity::FifteenMin,
+                RollupGranularity::OneHour,
+            ] {
+                let actual = engine
+                    .query_rollup(dev, 0, gran, q_start, q_end)
+                    .expect("coalesced query_rollup must succeed");
+
+                // 1. Exact bit-for-bit equivalence against per-bucket base recomputation
+                //    (the exact pre-F1 per-bucket semantics).
+                let base_gran = gran.base_granularity();
+                let base_step = base_gran.as_ms();
+                let first_b = align_bucket(q_start, base_step, engine.tz_offset_ms());
+                let last_b = align_bucket(q_end, base_step, engine.tz_offset_ms());
+                let mut per_bucket_base = Vec::new();
+                let mut bts = first_b;
+                while bts <= last_b {
+                    let bs = bts.max(q_start);
+                    let be = bts.saturating_add(base_step - 1).min(q_end);
+                    if bs <= be {
+                        per_bucket_base.extend(
+                            engine
+                                .compute_exact_rollup(dev, 0, base_gran, bs, be)
+                                .unwrap(),
+                        );
+                    }
+                    bts += base_step;
+                }
+                let expected_per_bucket = if gran == base_gran {
+                    per_bucket_base
+                } else {
+                    merge_rollup_buckets(&per_bucket_base, gran.as_ms(), engine.tz_offset_ms())
+                };
+                assert_buckets_exact_eq(
+                    &actual,
+                    &expected_per_bucket,
+                    &format!("per_bucket gran={gran:?} window=[{q_start},{q_end}]"),
+                );
+
+                // 2. Also cross-check against single-pass full-window compute_exact_rollup
+                //    (bit-exact for base granularities; <= 1e-11 ULP drift on derived 5m/1h sums).
+                let expected_direct = engine
+                    .compute_exact_rollup(dev, 0, gran, q_start, q_end)
+                    .expect("reference compute_exact_rollup must succeed");
+                assert_eq!(actual.len(), expected_direct.len());
+                for (a, e) in actual.iter().zip(expected_direct.iter()) {
+                    assert_eq!(a.bucket_ts, e.bucket_ts);
+                    assert_eq!(a.count, e.count);
+                    assert_eq!(a.first_ts, e.first_ts);
+                    assert_eq!(a.last_ts, e.last_ts);
+                    assert_eq!(a.min_v.to_bits(), e.min_v.to_bits());
+                    assert_eq!(a.max_v.to_bits(), e.max_v.to_bits());
+                    assert_eq!(a.first_v.to_bits(), e.first_v.to_bits());
+                    assert_eq!(a.last_v.to_bits(), e.last_v.to_bits());
+                    assert!((a.sum - e.sum).abs() <= 1e-10, "sum drift: {} vs {}", a.sum, e.sum);
+                    assert!(
+                        (a.avg() - e.avg()).abs() <= 1e-10,
+                        "avg drift: {} vs {}",
+                        a.avg(),
+                        e.avg()
+                    );
+                }
+            }
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f1_dirty_span_memory_bounded_splitting_under_tight_pool() {
+        let dir = std::env::temp_dir().join("rexdb_f1_tight_mem_split");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+        let dev = "root.f1.edge01";
+
+        // 256 KB total budget -> QueryExecutionPool = 78 KB; dirty_span_max_points() ~ 1228 points.
+        let cfg = EngineConfig {
+            max_memory_bytes: 256 * 1024,
+            ..Default::default()
+        };
+        let engine = RexEngine::open(&dir, cfg).unwrap();
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, dev).unwrap();
+
+        // Create 2 overlapping files spanning 20 adjacent 1m buckets, 100 pts/bucket each
+        // (total 4000 raw pts -> 64 KB if scanned all at once, well above 1/4 pool cap).
+        for pass in 0..2i64 {
+            let mut ts = Vec::with_capacity(2000);
+            let mut pw = Vec::with_capacity(2000);
+            let mut en = Vec::with_capacity(2000);
+            for m in 0..20i64 {
+                let b = base_ts + m * 60_000;
+                for j in 0..100i64 {
+                    ts.push(b + j * 500 + pass * 250);
+                    pw.push((pass as f64) * 100.0 + (m as f64) + (j as f64) * 0.01);
+                    en.push(1.0);
+                }
+            }
+            engine
+                .write_batch(
+                    dev,
+                    ts,
+                    vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(en))],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+        }
+
+        // Hold 80% of QueryExecutionPool (~62 KB) so only ~16 KB remains available, forcing
+        // both dynamic point-cap splitting AND recursive binary-split fallback under contention.
+        let q_limit = engine
+            .memory_pool()
+            .pool_limit_bytes(MemoryPoolKind::QueryExecution);
+        let pinned = engine
+            .memory_pool()
+            .try_reserve(MemoryPoolKind::QueryExecution, q_limit * 80 / 100)
+            .unwrap();
+
+        let actual = engine
+            .query_rollup(
+                dev,
+                0,
+                RollupGranularity::OneMin,
+                base_ts,
+                base_ts + 20 * 60_000,
+            )
+            .expect("coalesced dirty-span rollup must split cleanly under tight QueryExecutionPool");
+        drop(pinned);
+
+        assert_eq!(actual.len(), 20);
+        // Verify against full-memory exact reference per bucket
+        for (idx, b) in actual.iter().enumerate() {
+            let b_start = base_ts + (idx as i64) * 60_000;
+            let b_end = b_start + 59_999;
+            let ref_buckets = engine
+                .compute_exact_rollup(dev, 0, RollupGranularity::OneMin, b_start, b_end)
+                .unwrap();
+            assert_eq!(ref_buckets.len(), 1);
+            assert_buckets_exact_eq(&[*b], &ref_buckets, &format!("tight_bucket_{idx}"));
+        }
+        assert_eq!(
+            engine
+                .memory_pool()
+                .pool_used_bytes(MemoryPoolKind::QueryExecution),
+            0
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f6_tiered_compaction_protects_large_file_preserves_overwrite_order_and_full_compact() {
+        let dir = std::env::temp_dir().join("rexdb_f6_tiered_e2e");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+        let dev = "root.f6.inv01";
+
+        let large_file_id: u64;
+        {
+            let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+            let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+            engine.register_device(1, tpl, dev).unwrap();
+
+            // 1. Seed one large Seq file (6000 non-trivial rows -> much larger than small files)
+            let ts_big: Vec<i64> = (0..6000i64).map(|i| base_ts + i * 1_000).collect();
+            let pw_big: Vec<f64> = (0..6000i64)
+                .map(|i| ((i * 37) % 1000) as f64 + (i as f64) * 0.001)
+                .collect();
+            let en_big: Vec<f64> = (0..6000i64).map(|i| 1000.0 + (i as f64) * 0.13).collect();
+            engine
+                .write_batch(
+                    dev,
+                    ts_big,
+                    vec![
+                        (0, ColumnData::Float64(pw_big)),
+                        (1, ColumnData::Float64(en_big)),
+                    ],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            let files_after_big = engine.list_active_files();
+            assert_eq!(files_after_big.len(), 1);
+            large_file_id = files_after_big[0].file_id;
+            let large_size = files_after_big[0].file_size;
+
+            // 2. Write 3 small files (2 Seq + 1 Unseq overwriting ts=base_ts+10_000 in the large file)
+            for s in 0..2i64 {
+                let start = 6000 + s * 20;
+                let ts: Vec<i64> = (start..start + 20).map(|i| base_ts + i * 1_000).collect();
+                let pw: Vec<f64> = (start..start + 20).map(|i| 5000.0 + i as f64).collect();
+                let en: Vec<f64> = vec![99.0; 20];
+                engine
+                    .write_batch(
+                        dev,
+                        ts,
+                        vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(en))],
+                    )
+                    .unwrap();
+                engine.flush().unwrap();
+            }
+            // Small Unseq overwrite of timestamp inside large_file + one new earlier point
+            engine
+                .write_batch(
+                    dev,
+                    vec![base_ts + 10_000, base_ts + 20_000],
+                    vec![
+                        (0, ColumnData::Float64(vec![-999.5, -888.5])),
+                        (1, ColumnData::Float64(vec![1.0, 2.0])),
+                    ],
+                )
+                .unwrap();
+            engine.flush().unwrap();
+            assert_eq!(engine.active_file_count(), 4);
+
+            // Confirm total small bytes are well below 50% of large_size
+            let small_sum: u64 = engine
+                .list_active_files()
+                .iter()
+                .filter(|f| f.file_id != large_file_id)
+                .map(|f| f.file_size)
+                .sum();
+            assert!(
+                small_sum * 2 < large_size,
+                "expected small_sum={small_sum} < 50% of large_size={large_size}"
+            );
+
+            // 3. Tiered compact() must merge ONLY the 3 small files, leaving large_file_id untouched!
+            let c1 = engine.compact().unwrap();
+            assert_eq!(c1.cross_compactions, 1);
+            assert_eq!(c1.inner_compactions, 0);
+            assert_eq!(c1.input_files, 3);
+            assert_eq!(c1.output_files, 1);
+            assert_eq!(engine.active_file_count(), 2);
+            let active_after_c1 = engine.list_active_files();
+            assert!(
+                active_after_c1.iter().any(|f| f.file_id == large_file_id),
+                "large file {large_file_id} must NOT have been rewritten by tiered compaction"
+            );
+
+            // 4. Verify overwritten timestamps STILL reflect the newer Unseq values (recency preserved)
+            let (ts_ov, col_ov) = engine
+                .query_range(dev, 0, base_ts + 10_000, base_ts + 20_000)
+                .unwrap();
+            if let ColumnData::Float64(vals) = col_ov {
+                assert_eq!(ts_ov[0], base_ts + 10_000);
+                assert_eq!(vals[0], -999.5);
+                assert_eq!(*ts_ov.last().unwrap(), base_ts + 20_000);
+                assert_eq!(*vals.last().unwrap(), -888.5);
+            } else {
+                panic!("expected Float64");
+            }
+
+            // 5. Second tiered compact() on [large, merged_small] must be a no-op!
+            let c2 = engine.compact().unwrap();
+            assert_eq!(c2.input_files, 0);
+            assert_eq!(c2.output_files, 0);
+            assert_eq!(engine.active_file_count(), 2);
+        }
+
+        // 6. Crash/restart recovery check: reopen from MANIFEST and verify all 6040 points intact
+        let reopened = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        assert_eq!(reopened.active_file_count(), 2);
+        assert!(reopened
+            .list_active_files()
+            .iter()
+            .any(|f| f.file_id == large_file_id));
+        let (ts_rec, col_rec) = reopened
+            .query_range(dev, 0, base_ts, base_ts + 7_000_000)
+            .unwrap();
+        assert_eq!(ts_rec.len(), 6040);
+        if let ColumnData::Float64(vals) = col_rec {
+            assert_eq!(vals[10], -999.5);
+            assert_eq!(vals[20], -888.5);
+        } else {
+            panic!("expected Float64");
+        }
+
+        // 7. Explicit compact_full() collapses [large, merged_small] -> 1 single clean Seq file!
+        let cfull = reopened.compact_full().unwrap();
+        assert_eq!(cfull.inner_compactions, 1);
+        assert_eq!(cfull.input_files, 2);
+        assert_eq!(cfull.output_files, 1);
+        assert_eq!(reopened.active_file_count(), 1);
+        let (ts_final, col_final) = reopened
+            .query_range(dev, 0, base_ts, base_ts + 7_000_000)
+            .unwrap();
+        assert_eq!(ts_final.len(), 6040);
+        if let ColumnData::Float64(vals) = col_final {
+            assert_eq!(vals[10], -999.5);
+            assert_eq!(vals[20], -888.5);
+        } else {
+            panic!("expected Float64");
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_f6_tiered_compaction_concurrent_reads_and_f0_1_fileguard_zero_enoent() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        let dir = std::env::temp_dir().join("rexdb_f6_concurrent_tiered_f0_1");
+        let _ = fs::remove_dir_all(&dir);
+        let base_ts: i64 = 1_765_843_200_000;
+        let dev = "root.f6.conc01";
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let tpl = engine.register_template("pv", test_template_cols()).unwrap();
+        engine.register_device(1, tpl, dev).unwrap();
+
+        // Seed 1 large high-entropy baseline file (15,000 rows, >> total size of 25 small flushes)
+        // so tiered compaction repeatedly merges small incoming files alongside a live pinned large file.
+        let baseline_count = 15_000usize;
+        let ts_base: Vec<i64> = (0..baseline_count)
+            .map(|i| base_ts + (i as i64) * 1_000)
+            .collect();
+        let pw_base: Vec<f64> = (0..baseline_count)
+            .map(|i| ((i as f64) * 1.618_033_988_7).sin() * 1000.0 + (i as f64) * 0.000_123)
+            .collect();
+        let en_base: Vec<f64> = (0..baseline_count)
+            .map(|i| ((i as f64) * 2.718_281_828_4).cos() * 500.0 + (i as f64) * 0.01)
+            .collect();
+        engine
+            .write_batch(
+                dev,
+                ts_base,
+                vec![
+                    (0, ColumnData::Float64(pw_base)),
+                    (1, ColumnData::Float64(en_base)),
+                ],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+        let large_fid = engine.list_active_files()[0].file_id;
+
+        let stop = Arc::new(AtomicBool::new(false));
+        let tiered_compactions = Arc::new(AtomicUsize::new(0));
+        let reads_done = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(6));
+        let mut handles = Vec::new();
+
+        // Writer: flushes 25 small disjoint batches so tiered compaction triggers repeatedly
+        {
+            let eng = Arc::clone(&engine);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                for step in 0..25usize {
+                    let start = baseline_count + step * 10;
+                    let ts: Vec<i64> = (start..start + 10)
+                        .map(|i| base_ts + (i as i64) * 1_000)
+                        .collect();
+                    let pw: Vec<f64> = (start..start + 10).map(|i| i as f64).collect();
+                    let en: Vec<f64> = vec![1.0; 10];
+                    eng.write_batch(
+                        dev,
+                        ts,
+                        vec![(0, ColumnData::Float64(pw)), (1, ColumnData::Float64(en))],
+                    )
+                    .unwrap();
+                    eng.flush().unwrap();
+                }
+            }));
+        }
+
+        // Compactor: runs tiered compact() continuously
+        {
+            let eng = Arc::clone(&engine);
+            let stop_f = Arc::clone(&stop);
+            let cdone = Arc::clone(&tiered_compactions);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                while !stop_f.load(Ordering::Relaxed) {
+                    let st = eng.compact().expect("tiered compaction must not fail");
+                    if st.input_files > 0 {
+                        cdone.fetch_add(1, Ordering::Relaxed);
+                    }
+                    thread::yield_now();
+                }
+            }));
+        }
+
+        // Cache churner: forces fresh file opens through FileGuard
+        {
+            let eng = Arc::clone(&engine);
+            let stop_f = Arc::clone(&stop);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                while !stop_f.load(Ordering::Relaxed) {
+                    eng.core.reader_cache.clear();
+                    thread::yield_now();
+                }
+            }));
+        }
+
+        // 3 concurrent readers (range, coalesced rollup, verify)
+        for r in 0..3usize {
+            let eng = Arc::clone(&engine);
+            let stop_f = Arc::clone(&stop);
+            let rdone = Arc::clone(&reads_done);
+            let bar = Arc::clone(&barrier);
+            handles.push(thread::spawn(move || {
+                bar.wait();
+                let mut iter = 0usize;
+                while !stop_f.load(Ordering::Relaxed) {
+                    match (r + iter) % 3 {
+                        0 => {
+                            let (ts, _) = eng
+                                .query_range(dev, 0, base_ts, base_ts + 50_000_000)
+                                .expect("query_range must never ENOENT under tiered compaction");
+                            assert!(ts.len() >= baseline_count);
+                        }
+                        1 => {
+                            let buckets = eng
+                                .query_rollup(
+                                    dev,
+                                    0,
+                                    RollupGranularity::OneMin,
+                                    base_ts,
+                                    base_ts + 50_000_000,
+                                )
+                                .expect("query_rollup must never ENOENT under tiered compaction");
+                            let cnt: u64 = buckets.iter().map(|b| b.count).sum();
+                            assert!(cnt >= baseline_count as u64);
+                        }
+                        _ => {
+                            let rep = eng.verify_all_files().expect("verify_all_files failed");
+                            assert!(rep.corrupted_files.is_empty(), "{:?}", rep.corrupted_files);
+                        }
+                    }
+                    rdone.fetch_add(1, Ordering::Relaxed);
+                    iter += 1;
+                }
+            }));
+        }
+
+        handles.remove(0).join().unwrap();
+        stop.store(true, Ordering::Relaxed);
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        assert!(tiered_compactions.load(Ordering::Relaxed) >= 1);
+        assert!(reads_done.load(Ordering::Relaxed) >= 10);
+        // The large baseline file should still be intact after tiered-only compaction
+        assert!(engine
+            .list_active_files()
+            .iter()
+            .any(|f| f.file_id == large_fid));
+
+        // Full compaction collapses everything cleanly to 1 file with zero leaked files on disk
+        engine.compact_full().unwrap();
+        assert_eq!(engine.active_file_count(), 1);
+        let (ts_all, _) = engine
+            .query_range(dev, 0, base_ts, base_ts + 50_000_000)
+            .unwrap();
+        assert_eq!(ts_all.len(), baseline_count + 250);
+
+        let active_paths: BTreeSet<PathBuf> = engine
+            .list_active_files()
+            .into_iter()
+            .map(|f| engine.core.rxf_root.join(&f.rel_path))
+            .collect();
+        let mut disk_rxf_paths = BTreeSet::new();
+        fn collect_rxf_paths(dir: &Path, out: &mut BTreeSet<PathBuf>) {
+            for entry in fs::read_dir(dir).unwrap() {
+                let p = entry.unwrap().path();
+                if p.is_dir() {
+                    collect_rxf_paths(&p, out);
+                } else if p.extension().and_then(|s| s.to_str()) == Some("rxf") {
+                    out.insert(p);
+                }
+            }
+        }
+        collect_rxf_paths(&engine.core.rxf_root, &mut disk_rxf_paths);
+        assert_eq!(disk_rxf_paths, active_paths, "leaked retired .rxf files");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
