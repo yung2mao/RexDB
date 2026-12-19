@@ -379,7 +379,7 @@ impl RexServer {
             self.config.compact_interval_secs,
             self.config.ttl_reclaim_interval_secs,
             Arc::clone(&telemetry),
-        );
+        )?;
 
         let worker_count = self.config.max_connections.clamp(4, 64);
         let (conn_tx, conn_rx) = mpsc::sync_channel::<TcpStream>(self.config.max_connections.max(16));
@@ -488,42 +488,45 @@ fn spawn_maintenance_thread(
     compact_secs: Option<u64>,
     ttl_secs: Option<u64>,
     telemetry: Arc<CompactionTelemetry>,
-) -> Option<JoinHandle<()>> {
+) -> Result<Option<JoinHandle<()>>> {
     let comp_dur = compact_secs.filter(|&s| s > 0).map(Duration::from_secs);
     let ttl_dur = ttl_secs.filter(|&s| s > 0).map(Duration::from_secs);
     if comp_dur.is_none() && ttl_dur.is_none() {
-        return None;
+        return Ok(None);
     }
-    Some(thread::spawn(move || {
-        let mut last_comp = Instant::now();
-        let mut last_ttl = Instant::now();
-        while running.load(Ordering::SeqCst) {
-            thread::sleep(Duration::from_millis(100));
-            if !running.load(Ordering::SeqCst) {
-                break;
-            }
-            if let Some(d) = comp_dur {
-                if last_comp.elapsed() >= d {
-                    let started = Instant::now();
-                    let res = engine.compact();
-                    telemetry.record(started.elapsed(), &res);
-                    if let Err(e) = &res {
-                        // H9: background compaction failures used to be
-                        // silently discarded; log them, keep the cadence.
-                        eprintln!("rexdb-server: background compaction failed: {e}");
+    let handle = thread::Builder::new()
+        .name("rexdb-compact".into())
+        .spawn(move || {
+            let mut last_comp = Instant::now();
+            let mut last_ttl = Instant::now();
+            while running.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(100));
+                if !running.load(Ordering::SeqCst) {
+                    break;
+                }
+                if let Some(d) = comp_dur {
+                    if last_comp.elapsed() >= d {
+                        let started = Instant::now();
+                        let res = engine.compact();
+                        telemetry.record(started.elapsed(), &res);
+                        if let Err(e) = &res {
+                            // H9: background compaction failures used to be
+                            // silently discarded; log them, keep the cadence.
+                            eprintln!("rexdb-server: background compaction failed: {e}");
+                        }
+                        last_comp = Instant::now();
                     }
-                    last_comp = Instant::now();
+                }
+                if let Some(d) = ttl_dur {
+                    if last_ttl.elapsed() >= d {
+                        let now_ms = current_unix_ms();
+                        let _ = engine.reclaim_expired(now_ms);
+                        last_ttl = Instant::now();
+                    }
                 }
             }
-            if let Some(d) = ttl_dur {
-                if last_ttl.elapsed() >= d {
-                    let now_ms = current_unix_ms();
-                    let _ = engine.reclaim_expired(now_ms);
-                    last_ttl = Instant::now();
-                }
-            }
-        }
-    }))
+        })?;
+    Ok(Some(handle))
 }
 
 fn current_unix_ms() -> i64 {
@@ -708,7 +711,7 @@ fn handle_single_request(
                     return ok;
                 }
             }
-            match engine.compact() {
+            match engine.compact_full() {
                 Ok(st) => (
                     200,
                     "OK",
@@ -1774,5 +1777,82 @@ mod tests {
             map_engine_error(&RexError::Decoding("dec".into())),
             (500, "Internal Server Error")
         );
+    }
+
+    #[test]
+    fn test_f6_maintenance_thread_name_and_admin_full_compact() {
+        use std::io::{Read, Write};
+
+        let dir = std::env::temp_dir().join("rexdb_f6_server_thread_and_admin_compact");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, rexdb_storage::EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+
+        // 1. Spawn server with maintenance thread enabled and verify its explicit thread name
+        //    is "rexdb-compact" (<= 15 bytes for Linux prctl PR_SET_NAME / /proc/<pid>/task/*/comm).
+        let cfg = ServerConfig {
+            bind_addr: "127.0.0.1:0".into(),
+            compact_interval_secs: Some(3600),
+            ..Default::default()
+        };
+        let handle = RexServer::new(Arc::clone(&engine), auth, cfg)
+            .spawn()
+            .unwrap();
+        let maint_name = handle
+            .maint_handle
+            .as_ref()
+            .expect("maintenance thread should be spawned")
+            .thread()
+            .name()
+            .expect("maintenance thread must have an explicit name");
+        assert_eq!(maint_name, "rexdb-compact");
+        assert!(maint_name.len() <= 15);
+
+        // 2. Create 1 large file + 1 small file where tiered compact() is a no-op,
+        //    then verify POST /api/v1/admin/compact triggers full compaction (2 -> 1 file).
+        let tpl = engine
+            .register_template("pv", vec![ColumnSchema::new(0, "p", DataType::Float64)])
+            .unwrap();
+        engine.register_device(1, tpl, "root.srv.inv01").unwrap();
+        let base_ts: i64 = 1_765_843_200_000;
+
+        let ts_big: Vec<i64> = (0..4000i64).map(|i| base_ts + i * 1_000).collect();
+        let v_big: Vec<f64> = (0..4000i64)
+            .map(|i| ((i * 29) % 777) as f64 + 0.125)
+            .collect();
+        engine
+            .write_batch("root.srv.inv01", ts_big, vec![(0, ColumnData::Float64(v_big))])
+            .unwrap();
+        engine.flush().unwrap();
+
+        engine
+            .write_batch(
+                "root.srv.inv01",
+                vec![base_ts + 5_000_000, base_ts + 5_001_000],
+                vec![(0, ColumnData::Float64(vec![1.0, 2.0]))],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+        assert_eq!(engine.active_file_count(), 2);
+
+        // Background tiered compact() skips rewriting the large file for 1 tiny file.
+        let tiered = engine.compact().unwrap();
+        assert_eq!(tiered.input_files, 0);
+        assert_eq!(engine.active_file_count(), 2);
+
+        // Manual POST /api/v1/admin/compact runs full compaction and collapses 2 -> 1 file.
+        let mut stream = TcpStream::connect(handle.addr()).unwrap();
+        let req = "POST /api/v1/admin/compact HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.write_all(req.as_bytes()).unwrap();
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200 OK"), "resp={resp}");
+        assert!(resp.contains(r#""input_files":2"#), "resp={resp}");
+        assert!(resp.contains(r#""output_files":1"#), "resp={resp}");
+        assert_eq!(engine.active_file_count(), 1);
+
+        handle.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

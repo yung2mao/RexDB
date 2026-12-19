@@ -30,12 +30,118 @@ pub struct CompactionTask {
     pub input_files: Vec<FileMeta>,
 }
 
-/// Plans Inner-Space (multiple Seq files) and Cross-Space (Unseq + overlapping Seq files)
-/// compaction tasks per time partition.
+/// Default size-ratio threshold (`1 / 2 = 50%`) for size-tiered compaction (F6):
+/// a contiguous suffix of `file_id`-ordered files is compacted only when the combined size of
+/// all files *other* than the largest file in that suffix reaches at least 50% of the largest
+/// file's size (`other_bytes * den >= max_file_size * num`).
+///
+/// This bounds per-compaction write amplification to `<= 3x` while keeping active file counts
+/// per partition `O(log N)` and preserving `file_id` recency order (preventing stale-timestamp
+/// resurrection across overlapping files).
+pub const DEFAULT_TIER_SIZE_RATIO_NUM: u64 = 1;
+pub const DEFAULT_TIER_SIZE_RATIO_DEN: u64 = 2;
+
+/// Plans size-tiered Inner-Space and Cross-Space compaction tasks per time partition (F6).
+///
+/// Within each partition (ordered by ascending `file_id`, oldest to newest):
+/// - Always selects a contiguous suffix `part_files[start..]` so the compacted output's newly
+///   allocated `file_id` stays strictly greater than every untouched older file.
+/// - Merges smaller recent files together first; only folds in an older large file once the
+///   combined bytes of the other files in the suffix reach the size-ratio threshold (default 50%).
 pub fn plan_compactions(
     files: &BTreeMap<u64, FileMeta>,
     inner_min_files: usize,
 ) -> Vec<CompactionTask> {
+    plan_tiered_compactions(
+        files,
+        inner_min_files,
+        DEFAULT_TIER_SIZE_RATIO_NUM,
+        DEFAULT_TIER_SIZE_RATIO_DEN,
+    )
+}
+
+/// Parameterized size-tiered compaction planner.
+pub fn plan_tiered_compactions(
+    files: &BTreeMap<u64, FileMeta>,
+    inner_min_files: usize,
+    size_ratio_num: u64,
+    size_ratio_den: u64,
+) -> Vec<CompactionTask> {
+    let min_files = inner_min_files.max(2);
+    let ratio_num = size_ratio_num as u128;
+    let ratio_den = size_ratio_den.max(1) as u128;
+
+    let mut by_part: BTreeMap<i64, Vec<FileMeta>> = BTreeMap::new();
+    for meta in files.values() {
+        by_part
+            .entry(meta.partition_id)
+            .or_default()
+            .push(meta.clone());
+    }
+
+    let mut tasks = Vec::new();
+    for (partition_id, mut part_files) in by_part {
+        part_files.sort_by_key(|f| f.file_id);
+        let n = part_files.len();
+
+        // Single standalone Unseq file in a partition: rewrite 1:1 into a clean Seq file.
+        if n == 1 {
+            if !part_files[0].is_seq {
+                tasks.push(CompactionTask {
+                    partition_id,
+                    is_cross_space: true,
+                    input_files: part_files,
+                });
+            }
+            continue;
+        }
+        if n < min_files {
+            continue;
+        }
+
+        // Scan from newest to oldest, picking the earliest `start` (largest justified suffix)
+        // where all files other than the single largest file in `part_files[start..]` reach
+        // at least `size_ratio_num / size_ratio_den` of that largest file.
+        let mut suffix_sum: u128 = 0;
+        let mut suffix_max: u128 = 0;
+        let mut best_start: Option<usize> = None;
+
+        for idx in (0..n).rev() {
+            let sz = part_files[idx].file_size as u128;
+            suffix_sum += sz;
+            if sz > suffix_max {
+                suffix_max = sz;
+            }
+            let count = n - idx;
+            if count >= min_files {
+                let other_bytes = suffix_sum - suffix_max;
+                if other_bytes * ratio_den >= suffix_max * ratio_num {
+                    best_start = Some(idx);
+                }
+            }
+        }
+
+        if let Some(start) = best_start {
+            let selected: Vec<FileMeta> = part_files.drain(start..).collect();
+            let is_cross_space = selected.iter().any(|f| !f.is_seq);
+            tasks.push(CompactionTask {
+                partition_id,
+                is_cross_space,
+                input_files: selected,
+            });
+        }
+    }
+    tasks
+}
+
+/// Plans full-partition compaction tasks (used by explicit administrative `compact_full()` /
+/// `POST /api/v1/admin/compact`): compacts every partition that has any Unseq file or at least
+/// `inner_min_files` files down to a single clean Seq `.rxf` file per partition.
+pub fn plan_full_compactions(
+    files: &BTreeMap<u64, FileMeta>,
+    inner_min_files: usize,
+) -> Vec<CompactionTask> {
+    let min_files = inner_min_files.max(2);
     let mut by_part: BTreeMap<i64, Vec<FileMeta>> = BTreeMap::new();
     for meta in files.values() {
         by_part
@@ -54,7 +160,7 @@ pub fn plan_compactions(
                 is_cross_space: true,
                 input_files: part_files,
             });
-        } else if part_files.len() >= inner_min_files {
+        } else if part_files.len() >= min_files {
             tasks.push(CompactionTask {
                 partition_id,
                 is_cross_space: false,
@@ -290,5 +396,161 @@ fn materialize_column_exact(
             }
             (timestamps, ColumnData::String(vals))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_file(file_id: u64, partition_id: i64, is_seq: bool, file_size: u64) -> FileMeta {
+        FileMeta {
+            file_id,
+            partition_id,
+            is_seq,
+            min_time: (file_id as i64) * 1000,
+            max_time: (file_id as i64) * 1000 + 999,
+            file_size,
+            rel_path: format!(
+                "p_{partition_id}/{}_{file_id:06}.rxf",
+                if is_seq { "seq" } else { "unseq" }
+            ),
+        }
+    }
+
+    fn to_map(metas: Vec<FileMeta>) -> BTreeMap<u64, FileMeta> {
+        metas.into_iter().map(|m| (m.file_id, m)).collect()
+    }
+
+    const MB: u64 = 1024 * 1024;
+    const KB: u64 = 1024;
+
+    #[test]
+    fn test_f6_plan_tiered_merges_small_files_without_rewriting_large_file() {
+        // 1 big (100M) + 3 small (2M each): merge only the 3 small files, never rewrite 100M.
+        let files = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 2 * MB),
+            mk_file(3, 0, true, 2 * MB),
+            mk_file(4, 0, true, 2 * MB),
+        ]);
+        let tasks = plan_compactions(&files, 2);
+        assert_eq!(tasks.len(), 1);
+        assert!(!tasks[0].is_cross_space);
+        let ids: Vec<u64> = tasks[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![2, 3, 4]);
+
+        // 1 big (100M) + 1 small (2M): below 50% ratio, skip compaction entirely.
+        let two_files = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 2 * MB),
+        ]);
+        assert!(plan_compactions(&two_files, 2).is_empty());
+
+        // 3 tiers [100M, 20M, 1M, 1M]: only merge [1M, 1M], protecting both 100M and 20M.
+        let three_tiers = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 20 * MB),
+            mk_file(3, 0, true, MB),
+            mk_file(4, 0, true, MB),
+        ]);
+        let tasks = plan_compactions(&three_tiers, 2);
+        assert_eq!(tasks.len(), 1);
+        let ids: Vec<u64> = tasks[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![3, 4]);
+    }
+
+    #[test]
+    fn test_f6_plan_tiered_merges_into_large_file_when_ratio_reached() {
+        // [100M, 20M, 20M]: other=40M < 50M (50% of 100M), so merge only [20M, 20M].
+        let below = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 20 * MB),
+            mk_file(3, 0, true, 20 * MB),
+        ]);
+        let tasks = plan_compactions(&below, 2);
+        assert_eq!(tasks.len(), 1);
+        let ids: Vec<u64> = tasks[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![2, 3]);
+
+        // [100M, 30M, 20M]: other=50M == 50% of 100M -> fold into 100M!
+        let reached = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 30 * MB),
+            mk_file(3, 0, true, 20 * MB),
+        ]);
+        let tasks = plan_compactions(&reached, 2);
+        assert_eq!(tasks.len(), 1);
+        let ids: Vec<u64> = tasks[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn test_f6_plan_tiered_tiny_tail_unseq_and_suffix_order() {
+        // Tiny newest file [100M, 2M, 2M, 2M, 100K] must not block merging the 2M tier,
+        // and must keep a contiguous file_id suffix.
+        let tiny_tail = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 2 * MB),
+            mk_file(3, 0, true, 2 * MB),
+            mk_file(4, 0, false, 2 * MB),
+            mk_file(5, 0, true, 100 * KB),
+        ]);
+        let tasks = plan_compactions(&tiny_tail, 2);
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].is_cross_space);
+        let ids: Vec<u64> = tasks[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![2, 3, 4, 5]);
+
+        // Older tiny file before a large file [10K, 10M, 10K, 10K] still protects 10M.
+        let sandwich = to_map(vec![
+            mk_file(1, 0, true, 10 * KB),
+            mk_file(2, 0, true, 10 * MB),
+            mk_file(3, 0, true, 10 * KB),
+            mk_file(4, 0, true, 10 * KB),
+        ]);
+        let tasks = plan_compactions(&sandwich, 2);
+        assert_eq!(tasks.len(), 1);
+        let ids: Vec<u64> = tasks[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![3, 4]);
+
+        // Standalone single unseq file in a partition compacts 1:1 into a clean seq file.
+        let solo_unseq = to_map(vec![mk_file(1, 0, false, MB)]);
+        let tasks = plan_compactions(&solo_unseq, 2);
+        assert_eq!(tasks.len(), 1);
+        assert!(tasks[0].is_cross_space);
+        assert_eq!(tasks[0].input_files.len(), 1);
+    }
+
+    #[test]
+    fn test_f6_plan_full_compactions_compacts_entire_partition() {
+        // Tiered skips [100M, 20M, 1M], while full compaction merges all 3 into 1.
+        let tiered_idle = to_map(vec![
+            mk_file(1, 0, true, 100 * MB),
+            mk_file(2, 0, true, 20 * MB),
+            mk_file(3, 0, true, MB),
+        ]);
+        assert!(plan_compactions(&tiered_idle, 2).is_empty());
+        let full = plan_full_compactions(&tiered_idle, 2);
+        assert_eq!(full.len(), 1);
+        let ids: Vec<u64> = full[0].input_files.iter().map(|f| f.file_id).collect();
+        assert_eq!(ids, vec![1, 2, 3]);
+
+        // 29 files across 2 partitions (like E5-C): full compaction collapses all 29 into 2 outputs.
+        let mut many = Vec::new();
+        for i in 1..=15u64 {
+            let sz = if i == 1 { 80 * MB } else { 2 * MB };
+            many.push(mk_file(i, 0, i % 3 != 0, sz));
+        }
+        for i in 16..=29u64 {
+            let sz = if i == 16 { 80 * MB } else { 2 * MB };
+            many.push(mk_file(i, 86_400_000, i % 4 != 0, sz));
+        }
+        let full_many = plan_full_compactions(&to_map(many), 2);
+        assert_eq!(full_many.len(), 2);
+        assert_eq!(full_many[0].input_files.len(), 15);
+        assert_eq!(full_many[1].input_files.len(), 14);
+        assert!(full_many[0].is_cross_space);
+        assert!(full_many[1].is_cross_space);
     }
 }
