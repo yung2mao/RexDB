@@ -1,0 +1,806 @@
+=== R1a build A (9fbeaf5)
+    Finished `release` profile [optimized] target(s) in 12.86s
+A_SHA256: 88866e204743584c65487f6806b1720b42f25d34f85e3c0d183730f5d0adf915  target/release/rexdb-server
+=== R1b build B (87de9ef)
+    Finished `release` profile [optimized] target(s) in 13.12s
+B_SHA256: 8a6328077e27b3321fae516c5d367e3420eba6c2f3471301c8a90484bd4ad893  target/release/rexdb-server
+=== R2a cargo check --workspace --all-targets (B)
+    Checking rexdb-server v0.1.0 (/root/rexdb_b/crates/rexdb-server)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 4.45s
+CHECK_EXIT=0
+=== R2b cargo test --workspace (B, expect 99/99)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.88s
+test result: ok. 29 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.34s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.16s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.22s
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.80s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.66s
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.36s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+TOTAL passed=99 failed=0
+TEST_EXIT=0
+=== R2c graceful_shutdown release (B, expect 3/3)
+running 3 tests
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.22s
+GS_EXIT=0
+=== R3a E2 A/B shm x4 rounds x120s
+[auto-pin] selected server_cpus=0,1,2,3, client_cpus=4,5,6,7
+
+=== Round 1 [A] port=44100 dir=/dev/shm/rexdb_ab_e2/A ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/A --bind 127.0.0.1:44100 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r01/A: metrics={'write_pts_per_sec': 1110385.9, 'write_p50_ms': 2.351, 'write_p95_ms': 6.165, 'write_p99_ms': 11.917, 'write_max_ms': 41.423, 'read_qps': 585.4, 'read_p50_ms': 2.275, 'read_p99_ms': 39.997, 'read_last_qps': 292.7, 'read_last_p50_ms': 0.946, 'read_last_p99_ms': 10.05, 'read_agg_qps': 292.7, 'read_agg_p50_ms': 9.985, 'read_agg_p99_ms': 46.322, 'data_time_rate_x': 3118.99, 'query_window_end_ts_max': 1766189370000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=4.0% load=2.66->9.39 VmHWM=155.36MiB srv_cpu_avg=380.33% max=391.8%
+[gate] loadavg_1m=9.39 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.91 <= 4.00; proceeding.
+
+=== Round 1 [B] port=53300 dir=/dev/shm/rexdb_ab_e2/B ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/B --bind 127.0.0.1:53300 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r01/B: metrics={'write_pts_per_sec': 899971.6, 'write_p50_ms': 2.607, 'write_p95_ms': 9.39, 'write_p99_ms': 14.976, 'write_max_ms': 61.861, 'read_qps': 974.4, 'read_p50_ms': 2.552, 'read_p99_ms': 21.052, 'read_last_qps': 487.2, 'read_last_p50_ms': 0.981, 'read_last_p99_ms': 12.015, 'read_agg_qps': 487.2, 'read_agg_p50_ms': 5.302, 'read_agg_p99_ms': 24.635, 'data_time_rate_x': 2528.56, 'query_window_end_ts_max': 1766118380000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.91->8.44 VmHWM=143.53MiB srv_cpu_avg=365.84% max=385.71%
+[gate] loadavg_1m=8.44 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.98 <= 4.00; proceeding.
+
+=== Round 2 [A] port=46640 dir=/dev/shm/rexdb_ab_e2/A ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/A --bind 127.0.0.1:46640 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r02/A: metrics={'write_pts_per_sec': 1438154.4, 'write_p50_ms': 1.571, 'write_p95_ms': 5.111, 'write_p99_ms': 11.395, 'write_max_ms': 48.08, 'read_qps': 608.9, 'read_p50_ms': 2.073, 'read_p99_ms': 34.401, 'read_last_qps': 304.5, 'read_last_p50_ms': 0.755, 'read_last_p99_ms': 8.312, 'read_agg_qps': 304.5, 'read_agg_p50_ms': 10.666, 'read_agg_p99_ms': 39.531, 'data_time_rate_x': 4096.54, 'query_window_end_ts_max': 1766306930000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.98->9.09 VmHWM=170.88MiB srv_cpu_avg=375.72% max=388.61%
+[gate] loadavg_1m=9.09 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.72 <= 4.00; proceeding.
+
+=== Round 2 [B] port=58591 dir=/dev/shm/rexdb_ab_e2/B ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/B --bind 127.0.0.1:58591 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r02/B: metrics={'write_pts_per_sec': 1088012.7, 'write_p50_ms': 1.8, 'write_p95_ms': 8.29, 'write_p99_ms': 13.091, 'write_max_ms': 40.864, 'read_qps': 1131.3, 'read_p50_ms': 2.226, 'read_p99_ms': 17.072, 'read_last_qps': 565.7, 'read_last_p50_ms': 0.743, 'read_last_p99_ms': 8.992, 'read_agg_qps': 565.7, 'read_agg_p50_ms': 4.94, 'read_agg_p99_ms': 20.193, 'data_time_rate_x': 3037.02, 'query_window_end_ts_max': 1766179540000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.72->9.05 VmHWM=174.07MiB srv_cpu_avg=358.45% max=382.78%
+[gate] loadavg_1m=9.05 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.93 <= 4.00; proceeding.
+
+=== Round 3 [A] port=49950 dir=/dev/shm/rexdb_ab_e2/A ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/A --bind 127.0.0.1:49950 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r03/A: metrics={'write_pts_per_sec': 1115332.6, 'write_p50_ms': 2.272, 'write_p95_ms': 6.445, 'write_p99_ms': 12.104, 'write_max_ms': 43.614, 'read_qps': 612.6, 'read_p50_ms': 1.873, 'read_p99_ms': 40.775, 'read_last_qps': 306.3, 'read_last_p50_ms': 0.853, 'read_last_p99_ms': 9.924, 'read_agg_qps': 306.3, 'read_agg_p50_ms': 9.089, 'read_agg_p99_ms': 46.888, 'data_time_rate_x': 3144.28, 'query_window_end_ts_max': 1766192440000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.93->8.96 VmHWM=160.12MiB srv_cpu_avg=379.12% max=390.27%
+[gate] loadavg_1m=8.96 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.96 <= 4.00; proceeding.
+
+=== Round 3 [B] port=54641 dir=/dev/shm/rexdb_ab_e2/B ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/B --bind 127.0.0.1:54641 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/B: metrics={'write_pts_per_sec': 1061927.2, 'write_p50_ms': 1.857, 'write_p95_ms': 8.484, 'write_p99_ms': 13.743, 'write_max_ms': 38.383, 'read_qps': 1101.2, 'read_p50_ms': 2.122, 'read_p99_ms': 18.473, 'read_last_qps': 550.6, 'read_last_p50_ms': 0.762, 'read_last_p99_ms': 9.69, 'read_agg_qps': 550.6, 'read_agg_p50_ms': 5.007, 'read_agg_p99_ms': 22.194, 'data_time_rate_x': 2974.74, 'query_window_end_ts_max': 1766172050000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.96->7.87 VmHWM=166.34MiB srv_cpu_avg=359.16% max=383.81%
+[gate] loadavg_1m=7.32 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.75 <= 4.00; proceeding.
+
+=== Round 4 [A] port=32897 dir=/dev/shm/rexdb_ab_e2/A ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/A --bind 127.0.0.1:32897 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r04/A: metrics={'write_pts_per_sec': 1389776.3, 'write_p50_ms': 1.633, 'write_p95_ms': 5.35, 'write_p99_ms': 11.291, 'write_max_ms': 54.327, 'read_qps': 650.4, 'read_p50_ms': 1.848, 'read_p99_ms': 33.224, 'read_last_qps': 325.2, 'read_last_p50_ms': 0.76, 'read_last_p99_ms': 8.238, 'read_agg_qps': 325.2, 'read_agg_p50_ms': 9.842, 'read_agg_p99_ms': 38.233, 'data_time_rate_x': 3948.15, 'query_window_end_ts_max': 1766289080000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.75->7.51 VmHWM=170.7MiB srv_cpu_avg=375.03% max=389.64%
+[gate] loadavg_1m=7.51 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.71 <= 4.00; proceeding.
+
+=== Round 4 [B] port=58822 dir=/dev/shm/rexdb_ab_e2/B ===
+Server cmd: taskset -c 0,1,2,3 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e2/B --bind 127.0.0.1:58822 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r04/B: metrics={'write_pts_per_sec': 1047380.2, 'write_p50_ms': 1.904, 'write_p95_ms': 8.663, 'write_p99_ms': 14.013, 'write_max_ms': 44.518, 'read_qps': 1080.5, 'read_p50_ms': 2.356, 'read_p99_ms': 18.171, 'read_last_qps': 540.2, 'read_last_p50_ms': 0.779, 'read_last_p99_ms': 9.84, 'read_agg_qps': 540.2, 'read_agg_p50_ms': 4.986, 'read_agg_p99_ms': 21.381, 'data_time_rate_x': 2944.27, 'query_window_end_ts_max': 1766168390000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.71->8.76 VmHWM=160.3MiB srv_cpu_avg=359.93% max=383.77%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / ab-bins）
+
+> 试验进度：8/8 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `ab-bins`（交错顺序 `A -> B` × 4 轮）
+- **CPU 核绑定**: Server=`0,1,2,3`, Client=`4,5,6,7`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `A` | 1,110,385.9 | 11.92 | 585.4 | 40.00 | 10.05 | 46.32 | sliding | 3,119.0 | 1,766,189,370,000 | 4.0 | 2.66→9.39 | 155.36 | DIRTY (load_spike=+6.73>4.0) |
+| 1 | `B` | 899,971.6 | 14.98 | 974.4 | 21.05 | 12.02 | 24.64 | sliding | 2,528.6 | 1,766,118,380,000 | 0.0 | 3.91→8.44 | 143.53 | DIRTY (load_spike=+4.53>4.0) |
+| 2 | `A` | 1,438,154.4 | 11.39 | 608.9 | 34.40 | 8.31 | 39.53 | sliding | 4,096.5 | 1,766,306,930,000 | 0.0 | 3.98→9.09 | 170.88 | DIRTY (load_spike=+5.11>4.0) |
+| 2 | `B` | 1,088,012.7 | 13.09 | 1,131.3 | 17.07 | 8.99 | 20.19 | sliding | 3,037.0 | 1,766,179,540,000 | 0.0 | 3.72→9.05 | 174.07 | DIRTY (load_spike=+5.33>4.0) |
+| 3 | `A` | 1,115,332.6 | 12.10 | 612.6 | 40.77 | 9.92 | 46.89 | sliding | 3,144.3 | 1,766,192,440,000 | 0.0 | 3.93→8.96 | 160.12 | DIRTY (load_spike=+5.03>4.0) |
+| 3 | `B` | 1,061,927.2 | 13.74 | 1,101.2 | 18.47 | 9.69 | 22.19 | sliding | 2,974.7 | 1,766,172,050,000 | 0.0 | 3.96→7.87 | 166.34 | CLEAN |
+| 4 | `A` | 1,389,776.3 | 11.29 | 650.4 | 33.22 | 8.24 | 38.23 | sliding | 3,948.2 | 1,766,289,080,000 | 0.0 | 3.75→7.51 | 170.7 | CLEAN |
+| 4 | `B` | 1,047,380.2 | 14.01 | 1,080.5 | 18.17 | 9.84 | 21.38 | sliding | 2,944.3 | 1,766,168,390,000 | 0.0 | 3.71→8.76 | 160.3 | DIRTY (load_spike=+5.05>4.0) |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `A` Median (IQR) | `B` Median (IQR) | 差值 (`B - A`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,389,776.300 (0.000) | 1,061,927.200 (0.000) | -327,849.100 |
+| `write_p50_ms` | 1.633 (0.000) | 1.857 (0.000) | +0.224 |
+| `write_p95_ms` | 5.350 (0.000) | 8.484 (0.000) | +3.134 |
+| `write_p99_ms` | 11.291 (0.000) | 13.743 (0.000) | +2.452 |
+| `read_qps` | 650.400 (0.000) | 1,101.200 (0.000) | +450.800 |
+| `read_p50_ms` | 1.848 (0.000) | 2.122 (0.000) | +0.274 |
+| `read_p99_ms` | 33.224 (0.000) | 18.473 (0.000) | -14.751 |
+| `read_last_qps` | 325.200 (0.000) | 550.600 (0.000) | +225.400 |
+| `read_last_p50_ms` | 0.760 (0.000) | 0.762 (0.000) | +0.002 |
+| `read_last_p99_ms` | 8.238 (0.000) | 9.690 (0.000) | +1.452 |
+| `read_agg_qps` | 325.200 (0.000) | 550.600 (0.000) | +225.400 |
+| `read_agg_p50_ms` | 9.842 (0.000) | 5.007 (0.000) | -4.835 |
+| `read_agg_p99_ms` | 38.233 (0.000) | 22.194 (0.000) | -16.039 |
+| `data_time_rate_x` | 3,948.150 (0.000) | 2,974.740 (0.000) | -973.410 |
+
+> CLEAN 样本数：`A` = 1/4，`B` = 1/4。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `A` | 118 | rexdb-flusher:7.31/12.96(x1); rexdb-http-work:339.69/383.79(x64); rexdb-wal-commi:2.42/3.99(x1) | 4919(main):0.01/1; 4924:30.44/100.68; 5013:0/0 |
+| 1 | `B` | 118 | rexdb-compact:27.3/100.68(x1); rexdb-flusher:5.81/12.96(x1); rexdb-http-work:330.1/368.83(x64); rexdb-wal-commi:2.25/3.99(x1) | 10634(main):0.01/1; 10718:0/0 |
+| 2 | `A` | 118 | rexdb-flusher:8.47/11.95(x1); rexdb-http-work:331.82/375.83(x64); rexdb-wal-commi:2.78/4.98(x1) | 12952(main):0/0; 12957:32.28/100.66; 13032:0/0 |
+| 2 | `B` | 118 | rexdb-compact:26.57/100.68(x1); rexdb-flusher:6/12.96(x1); rexdb-http-work:323.19/355.88(x64); rexdb-wal-commi:2.29/4.98(x1) | 18174(main):0.01/1; 18253:0/0 |
+| 3 | `A` | 118 | rexdb-flusher:7.35/13.95(x1); rexdb-http-work:337.98/382.6(x64); rexdb-wal-commi:2.43/3.99(x1) | 20688(main):0.01/1; 20691:30.9/100.67; 20768:0/0 |
+| 3 | `B` | 118 | rexdb-compact:25.81/100.69(x1); rexdb-flusher:6.2/11.96(x1); rexdb-http-work:324.25/359.86(x64); rexdb-wal-commi:2.4/4.98(x1) | 25880(main):0.01/1; 25960:0.01/1 |
+| 4 | `A` | 118 | rexdb-flusher:8.34/11.96(x1); rexdb-http-work:333.85/372.71(x64); rexdb-wal-commi:2.83/5.96(x1) | 28344(main):0.01/1; 28348:29.58/99.69; 28428:0/0 |
+| 4 | `B` | 118 | rexdb-compact:26.6/100.66(x1); rexdb-flusher:6.07/11.95(x1); rexdb-http-work:324.48/364.78(x64); rexdb-wal-commi:2.41/4.98(x1) | 935(main):0.01/1; 1016:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `A` | 120 | 0 | 0/94 | 0/64 |
+| 1 | `B` | 120 | 0 | 0/59 | 0/43 |
+| 2 | `A` | 120 | 0 | 5/109 | 5/73 |
+| 2 | `B` | 120 | 0 | 5/73 | 5/25 |
+| 3 | `A` | 120 | 0 | 0/84 | 0/65 |
+| 3 | `B` | 120 | 0 | 3/73 | 3/28 |
+| 4 | `A` | 120 | 0 | 3/100 | 3/78 |
+| 4 | `B` | 120 | 0 | 5/69 | 5/27 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `A` | 118 | 380.33 | 388.86 | 391.8 | 3.803/3.918 | 0:95.2/100; 1:94.55/100; 2:94.44/100; 3:95.5/100 |
+| 1 | `B` | 118 | 365.84 | 381.9 | 385.71 | 3.658/3.857 | 0:89.89/99.02; 1:90.74/100; 2:91.45/99.01; 3:92.87/100 |
+| 2 | `A` | 118 | 375.72 | 386.77 | 388.61 | 3.757/3.886 | 0:93.47/100; 1:94.03/100; 2:93.94/100; 3:93.69/100 |
+| 2 | `B` | 118 | 358.45 | 380.78 | 382.78 | 3.585/3.828 | 0:88.74/100; 1:91.41/100; 2:88.67/100; 3:88.64/98.02 |
+| 3 | `A` | 118 | 379.12 | 388.74 | 390.27 | 3.791/3.903 | 0:94.31/100; 1:95.62/100; 2:94.16/100; 3:94.46/100 |
+| 3 | `B` | 118 | 359.16 | 379.73 | 383.81 | 3.592/3.838 | 0:89.67/100; 1:89.71/100; 2:89.6/100; 3:89.32/100 |
+| 4 | `A` | 118 | 375.03 | 385.59 | 389.64 | 3.75/3.896 | 0:93.46/100; 1:93.84/100; 2:93.76/100; 3:93.46/100 |
+| 4 | `B` | 118 | 359.93 | 380.69 | 383.77 | 3.599/3.838 | 0:90.05/100; 1:89.5/100; 2:89.98/100; 3:89.32/100 |
+
+Saved summary JSON -> /root/h_out/e2_ab_shm/summary.json
+Saved summary MD   -> /root/h_out/e2_ab_shm/summary.md
+=== R3b E2 A/B disk x4 rounds x120s
+[auto-pin] selected server_cpus=4,7,8,10, client_cpus=3,5,11,13
+[gate] loadavg_1m=8.06 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.73 <= 4.00; proceeding.
+
+=== Round 1 [A] port=52247 dir=/tmp/rexdb_ab_e2/A ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_a/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/A --bind 127.0.0.1:52247 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r01/A: metrics={'write_pts_per_sec': 665340.6, 'write_p50_ms': 4.393, 'write_p95_ms': 9.011, 'write_p99_ms': 18.936, 'write_max_ms': 66.631, 'read_qps': 1510.9, 'read_p50_ms': 0.908, 'read_p99_ms': 17.529, 'read_last_qps': 755.5, 'read_last_p50_ms': 0.339, 'read_last_p99_ms': 4.849, 'read_agg_qps': 755.5, 'read_agg_p50_ms': 3.443, 'read_agg_p99_ms': 20.883, 'data_time_rate_x': 1874.45, 'query_window_end_ts_max': 1766039750000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.73->7.19 VmHWM=120.4MiB srv_cpu_avg=353.3% max=383.84%
+[gate] loadavg_1m=7.19 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.69 <= 4.00; proceeding.
+
+=== Round 1 [B] port=59228 dir=/tmp/rexdb_ab_e2/B ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_b/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/B --bind 127.0.0.1:59228 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r01/B: metrics={'write_pts_per_sec': 560647.5, 'write_p50_ms': 5.274, 'write_p95_ms': 12.075, 'write_p99_ms': 17.584, 'write_max_ms': 78.094, 'read_qps': 2232.7, 'read_p50_ms': 1.109, 'read_p99_ms': 8.289, 'read_last_qps': 1116.4, 'read_last_p50_ms': 0.394, 'read_last_p99_ms': 4.866, 'read_agg_qps': 1116.3, 'read_agg_p50_ms': 2.545, 'read_agg_p99_ms': 9.503, 'data_time_rate_x': 1569.72, 'query_window_end_ts_max': 1766003140000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=3.69->7.4 VmHWM=121.5MiB srv_cpu_avg=339.38% max=373.86%
+[gate] loadavg_1m=7.40 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.79 <= 4.00; proceeding.
+
+=== Round 2 [A] port=37948 dir=/tmp/rexdb_ab_e2/A ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_a/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/A --bind 127.0.0.1:37948 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r02/A: metrics={'write_pts_per_sec': 729700.2, 'write_p50_ms': 4.038, 'write_p95_ms': 7.967, 'write_p99_ms': 13.901, 'write_max_ms': 104.236, 'read_qps': 1665.1, 'read_p50_ms': 0.827, 'read_p99_ms': 15.136, 'read_last_qps': 832.6, 'read_last_p50_ms': 0.314, 'read_last_p99_ms': 4.154, 'read_agg_qps': 832.6, 'read_agg_p50_ms': 3.24, 'read_agg_p99_ms': 18.021, 'data_time_rate_x': 2052.26, 'query_window_end_ts_max': 1766061140000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.79->8.08 VmHWM=127.25MiB srv_cpu_avg=349.8% max=378.74%
+[gate] loadavg_1m=8.08 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.81 <= 4.00; proceeding.
+
+=== Round 2 [B] port=52878 dir=/tmp/rexdb_ab_e2/B ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_b/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/B --bind 127.0.0.1:52878 --max-memory-mb 256 --compact-interval-secs 15
+Result [DIRTY] r02/B: metrics={'write_pts_per_sec': 566957.3, 'write_p50_ms': 5.21, 'write_p95_ms': 11.944, 'write_p99_ms': 17.247, 'write_max_ms': 66.599, 'read_qps': 2220.8, 'read_p50_ms': 1.12, 'read_p99_ms': 8.359, 'read_last_qps': 1110.4, 'read_last_p50_ms': 0.384, 'read_last_p99_ms': 4.911, 'read_agg_qps': 1110.4, 'read_agg_p50_ms': 2.579, 'read_agg_p99_ms': 9.545, 'data_time_rate_x': 1597.73, 'query_window_end_ts_max': 1766006490000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=2.0% load=3.81->8.4 VmHWM=126.31MiB srv_cpu_avg=338.33% max=374.68%
+[gate] loadavg_1m=7.73 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.96 <= 4.00; proceeding.
+
+=== Round 3 [A] port=56426 dir=/tmp/rexdb_ab_e2/A ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_a/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/A --bind 127.0.0.1:56426 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/A: metrics={'write_pts_per_sec': 644102.6, 'write_p50_ms': 4.608, 'write_p95_ms': 8.984, 'write_p99_ms': 21.18, 'write_max_ms': 62.061, 'read_qps': 1511.6, 'read_p50_ms': 1.059, 'read_p99_ms': 16.282, 'read_last_qps': 755.8, 'read_last_p50_ms': 0.352, 'read_last_p99_ms': 4.655, 'read_agg_qps': 755.8, 'read_agg_p50_ms': 3.526, 'read_agg_p99_ms': 19.011, 'data_time_rate_x': 1794.5, 'query_window_end_ts_max': 1766030150000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=3.96->7.51 VmHWM=118.31MiB srv_cpu_avg=355.33% max=383.74%
+[gate] loadavg_1m=7.51 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.85 <= 4.00; proceeding.
+
+=== Round 3 [B] port=56343 dir=/tmp/rexdb_ab_e2/B ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_b/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/B --bind 127.0.0.1:56343 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r03/B: metrics={'write_pts_per_sec': 573173.6, 'write_p50_ms': 5.152, 'write_p95_ms': 11.781, 'write_p99_ms': 17.04, 'write_max_ms': 64.01, 'read_qps': 2296.3, 'read_p50_ms': 1.034, 'read_p99_ms': 8.146, 'read_last_qps': 1148.2, 'read_last_p50_ms': 0.374, 'read_last_p99_ms': 4.836, 'read_agg_qps': 1148.2, 'read_agg_p50_ms': 2.466, 'read_agg_p99_ms': 9.405, 'data_time_rate_x': 1613.02, 'query_window_end_ts_max': 1766008340000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=3.85->7.18 VmHWM=123.66MiB srv_cpu_avg=337.92% max=373.81%
+[gate] loadavg_1m=7.18 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 4.00 <= 4.00; proceeding.
+
+=== Round 4 [A] port=53334 dir=/tmp/rexdb_ab_e2/A ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_a/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/A --bind 127.0.0.1:53334 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r04/A: metrics={'write_pts_per_sec': 723686.4, 'write_p50_ms': 4.172, 'write_p95_ms': 7.905, 'write_p99_ms': 11.884, 'write_max_ms': 77.605, 'read_qps': 1408.3, 'read_p50_ms': 1.247, 'read_p99_ms': 16.72, 'read_last_qps': 704.2, 'read_last_p50_ms': 0.403, 'read_last_p99_ms': 4.396, 'read_agg_qps': 704.1, 'read_agg_p50_ms': 4.145, 'read_agg_p99_ms': 19.72, 'data_time_rate_x': 2034.04, 'query_window_end_ts_max': 1766058950000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=4.0->7.18 VmHWM=122.65MiB srv_cpu_avg=353.31% max=380.7%
+[gate] loadavg_1m=7.18 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 4.00 <= 4.00; proceeding.
+
+=== Round 4 [B] port=41313 dir=/tmp/rexdb_ab_e2/B ===
+Server cmd: taskset -c 4,7,8,10 /root/rexdb_b/target/release/rexdb-server --data-dir /tmp/rexdb_ab_e2/B --bind 127.0.0.1:41313 --max-memory-mb 256 --compact-interval-secs 15
+Result [CLEAN] r04/B: metrics={'write_pts_per_sec': 575971.4, 'write_p50_ms': 5.059, 'write_p95_ms': 11.827, 'write_p99_ms': 18.123, 'write_max_ms': 59.568, 'read_qps': 2311.4, 'read_p50_ms': 1.091, 'read_p99_ms': 7.955, 'read_last_qps': 1155.7, 'read_last_p50_ms': 0.36, 'read_last_p99_ms': 4.666, 'read_agg_qps': 1155.7, 'read_agg_p50_ms': 2.472, 'read_agg_p99_ms': 9.141, 'data_time_rate_x': 1609.32, 'query_window_end_ts_max': 1766007890000.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=1.0% load=4.0->6.94 VmHWM=114.93MiB srv_cpu_avg=337.73% max=374.69%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / ab-bins）
+
+> 试验进度：8/8 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `ab-bins`（交错顺序 `A -> B` × 4 轮）
+- **CPU 核绑定**: Server=`4,7,8,10`, Client=`3,5,11,13`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `A` | 665,340.6 | 18.94 | 1,510.9 | 17.53 | 4.85 | 20.88 | sliding | 1,874.5 | 1,766,039,750,000 | 2.0 | 3.73→7.19 | 120.4 | CLEAN |
+| 1 | `B` | 560,647.5 | 17.58 | 2,232.7 | 8.29 | 4.87 | 9.50 | sliding | 1,569.7 | 1,766,003,140,000 | 1.0 | 3.69→7.4 | 121.5 | CLEAN |
+| 2 | `A` | 729,700.2 | 13.90 | 1,665.1 | 15.14 | 4.15 | 18.02 | sliding | 2,052.3 | 1,766,061,140,000 | 2.0 | 3.79→8.08 | 127.25 | DIRTY (load_spike=+4.29>4.0) |
+| 2 | `B` | 566,957.3 | 17.25 | 2,220.8 | 8.36 | 4.91 | 9.54 | sliding | 1,597.7 | 1,766,006,490,000 | 2.0 | 3.81→8.4 | 126.31 | DIRTY (load_spike=+4.59>4.0) |
+| 3 | `A` | 644,102.6 | 21.18 | 1,511.6 | 16.28 | 4.66 | 19.01 | sliding | 1,794.5 | 1,766,030,150,000 | 1.0 | 3.96→7.51 | 118.31 | CLEAN |
+| 3 | `B` | 573,173.6 | 17.04 | 2,296.3 | 8.15 | 4.84 | 9.40 | sliding | 1,613.0 | 1,766,008,340,000 | 1.0 | 3.85→7.18 | 123.66 | CLEAN |
+| 4 | `A` | 723,686.4 | 11.88 | 1,408.3 | 16.72 | 4.40 | 19.72 | sliding | 2,034.0 | 1,766,058,950,000 | 1.0 | 4.0→7.18 | 122.65 | CLEAN |
+| 4 | `B` | 575,971.4 | 18.12 | 2,311.4 | 7.96 | 4.67 | 9.14 | sliding | 1,609.3 | 1,766,007,890,000 | 1.0 | 4.0→6.94 | 114.93 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `A` Median (IQR) | `B` Median (IQR) | 差值 (`B - A`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 665,340.600 (39,791.900) | 573,173.600 (7,661.950) | -92,167.000 |
+| `write_p50_ms` | 4.393 (0.218) | 5.152 (0.107) | +0.759 |
+| `write_p95_ms` | 8.984 (0.553) | 11.827 (0.147) | +2.843 |
+| `write_p99_ms` | 18.936 (4.648) | 17.584 (0.542) | -1.352 |
+| `read_qps` | 1,510.900 (51.650) | 2,296.300 (39.350) | +785.400 |
+| `read_p50_ms` | 1.059 (0.169) | 1.091 (0.038) | +0.032 |
+| `read_p99_ms` | 16.720 (0.623) | 8.146 (0.167) | -8.574 |
+| `read_last_qps` | 755.500 (25.800) | 1,148.200 (19.650) | +392.700 |
+| `read_last_p50_ms` | 0.352 (0.032) | 0.374 (0.017) | +0.022 |
+| `read_last_p99_ms` | 4.655 (0.227) | 4.836 (0.100) | +0.181 |
+| `read_agg_qps` | 755.500 (25.850) | 1,148.200 (19.700) | +392.700 |
+| `read_agg_p50_ms` | 3.526 (0.351) | 2.472 (0.039) | -1.054 |
+| `read_agg_p99_ms` | 19.720 (0.936) | 9.405 (0.181) | -10.315 |
+| `data_time_rate_x` | 1,874.450 (119.770) | 1,609.320 (21.650) | -265.130 |
+
+> CLEAN 样本数：`A` = 3/4，`B` = 3/4。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `A` | 119 | rexdb-flusher:4.07/11.96(x1); rexdb-http-work:316.91/358.81(x64); rexdb-wal-commi:3.93/6.98(x1) | 6531(main):0.01/1; 6535:27.92/100.66; 6615:0/0 |
+| 1 | `B` | 119 | rexdb-compact:18.88/100.69(x1); rexdb-flusher:3.38/11.96(x1); rexdb-http-work:313.18/342.88(x64); rexdb-wal-commi:3.51/7.98(x1) | 9004(main):0.01/1; 9088:0/0 |
+| 2 | `A` | 119 | rexdb-flusher:4.42/11.96(x1); rexdb-http-work:317.12/366.86(x64); rexdb-wal-commi:4.17/7.97(x1) | 14308(main):0.01/1; 14311:23.69/100.65; 14390:0/0 |
+| 2 | `B` | 119 | rexdb-compact:18.75/100.69(x1); rexdb-flusher:3.34/11.96(x1); rexdb-http-work:312.27/342.94(x64); rexdb-wal-commi:3.56/7.98(x1) | 16906(main):0.01/1; 16989:0.01/1 |
+| 3 | `A` | 119 | rexdb-flusher:4.01/11.96(x1); rexdb-http-work:320.04/361.77(x64); rexdb-wal-commi:3.75/7.97(x1) | 21967(main):0.01/1; 21973:27.09/100.66; 22052:0/0 |
+| 3 | `B` | 119 | rexdb-compact:19.71/100.69(x1); rexdb-flusher:3.39/10.97(x1); rexdb-http-work:310.83/343.73(x64); rexdb-wal-commi:3.51/7.96(x1) | 24418(main):0.01/1; 24499:0/0 |
+| 4 | `A` | 119 | rexdb-flusher:4.43/11.95(x1); rexdb-http-work:321.38/356.75(x64); rexdb-wal-commi:3.86/7.97(x1) | 29649(main):0.01/1; 29653:23.21/100.66; 29733:0/0 |
+| 4 | `B` | 119 | rexdb-compact:19.16/100.65(x1); rexdb-flusher:3.28/11.96(x1); rexdb-http-work:311.31/342.9(x64); rexdb-wal-commi:3.57/7.97(x1) | 300(main):0.01/1; 384:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `A` | 120 | 0 | 0/47 | 0/47 |
+| 1 | `B` | 120 | 0 | 0/32 | 0/26 |
+| 2 | `A` | 120 | 0 | 0/47 | 0/20 |
+| 2 | `B` | 120 | 0 | 0/34 | 0/28 |
+| 3 | `A` | 120 | 0 | 0/43 | 0/16 |
+| 3 | `B` | 120 | 0 | 0/36 | 0/28 |
+| 4 | `A` | 120 | 0 | 0/52 | 0/28 |
+| 4 | `B` | 120 | 0 | 0/36 | 0/26 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `A` | 119 | 353.3 | 378.75 | 383.84 | 3.533/3.838 | 4:86.82/98.99; 7:87.78/100; 8:89.99/100; 10:87.7/100 |
+| 1 | `B` | 119 | 339.38 | 370.82 | 373.86 | 3.394/3.739 | 4:84.72/98.99; 7:83.65/100; 8:87.13/100; 10:83.42/98.99 |
+| 2 | `A` | 119 | 349.8 | 375.86 | 378.74 | 3.498/3.787 | 4:87.23/100; 7:85.79/98.99; 8:86.13/100; 10:89.49/100 |
+| 2 | `B` | 119 | 338.33 | 370.37 | 374.68 | 3.383/3.747 | 4:85.24/96.04; 7:83.29/100; 8:83.31/100; 10:85.83/96.97 |
+| 3 | `A` | 119 | 355.33 | 379.64 | 383.74 | 3.553/3.837 | 4:89.41/100; 7:88.03/100; 8:87.65/99; 10:89.29/99 |
+| 3 | `B` | 119 | 337.92 | 370.82 | 373.81 | 3.379/3.738 | 4:85.51/96.08; 7:82.8/96.97; 8:83.16/100; 10:85.96/100 |
+| 4 | `A` | 119 | 353.31 | 376.71 | 380.7 | 3.533/3.807 | 4:88.74/100; 7:86.82/100; 8:88.31/100; 10:88.43/100 |
+| 4 | `B` | 119 | 337.73 | 370.57 | 374.69 | 3.377/3.747 | 4:84.87/100; 7:85.97/98.99; 8:83.4/100; 10:83.03/93.94 |
+
+Saved summary JSON -> /root/h_out/e2_ab_disk/summary.json
+Saved summary MD   -> /root/h_out/e2_ab_disk/summary.md
+=== R4 E5-C A/B tiers 10/30/60 (shm, no bg compaction, RO 15s) x3
+--- tier 10
+[auto-pin] selected server_cpus=4,6,8,9, client_cpus=2,10,11,13
+[gate] loadavg_1m=6.94 > threshold=4.00 (16 CPUs * 0.25); waiting...
+[gate] loadavg_1m dropped to 3.87 <= 4.00; proceeding.
+
+=== Round 1 [A] port=56862 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 4,6,8,9 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:56862 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765846050000 compact_before=False
+[read-only] read_p50=0.283ms read_p99=0.609ms qps=13543.0 errors=0
+Result [CLEAN] r01/A: metrics={'write_pts_per_sec': 1793465.0, 'write_p50_ms': 0.838, 'write_p95_ms': 1.505, 'write_p99_ms': 1.885, 'write_max_ms': 16.245, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7504.19, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.87->3.27 VmHWM=61.34MiB srv_cpu_avg=217.4% max=219.26%
+
+=== Round 1 [B] port=45559 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 4,6,8,9 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:45559 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765844320000 compact_before=False
+[read-only] read_p50=0.211ms read_p99=0.419ms qps=18466.1 errors=0
+Result [CLEAN] r01/B: metrics={'write_pts_per_sec': 1692345.8, 'write_p50_ms': 0.935, 'write_p95_ms': 1.656, 'write_p99_ms': 2.037, 'write_max_ms': 15.858, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7095.91, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.52->2.98 VmHWM=62.68MiB srv_cpu_avg=228.33% max=231.22%
+
+=== Round 2 [A] port=46836 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 4,6,8,9 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:46836 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765845170000 compact_before=False
+[read-only] read_p50=0.23ms read_p99=0.413ms qps=17103.0 errors=0
+Result [CLEAN] r02/A: metrics={'write_pts_per_sec': 1738405.0, 'write_p50_ms': 0.891, 'write_p95_ms': 1.576, 'write_p99_ms': 1.919, 'write_max_ms': 13.069, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7295.52, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.29->2.94 VmHWM=61.41MiB srv_cpu_avg=225.52% max=232.3%
+
+=== Round 2 [B] port=58653 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 4,6,8,9 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:58653 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765847370000 compact_before=False
+[read-only] read_p50=0.299ms read_p99=0.576ms qps=13708.1 errors=0
+Result [CLEAN] r02/B: metrics={'write_pts_per_sec': 1870705.0, 'write_p50_ms': 0.769, 'write_p95_ms': 1.433, 'write_p99_ms': 1.776, 'write_max_ms': 10.863, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7822.48, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.33->2.82 VmHWM=62.39MiB srv_cpu_avg=215.66% max=221.44%
+
+=== Round 3 [A] port=55277 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 4,6,8,9 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:55277 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765846180000 compact_before=False
+[read-only] read_p50=0.279ms read_p99=0.551ms qps=14146.9 errors=0
+Result [CLEAN] r03/A: metrics={'write_pts_per_sec': 1798265.7, 'write_p50_ms': 0.875, 'write_p95_ms': 1.461, 'write_p99_ms': 1.687, 'write_max_ms': 6.95, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7535.45, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.15->2.67 VmHWM=61.87MiB srv_cpu_avg=227.68% max=230.6%
+
+=== Round 3 [B] port=57377 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 4,6,8,9 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:57377 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765847300000 compact_before=False
+[read-only] read_p50=0.321ms read_p99=0.667ms qps=12185.7 errors=0
+Result [CLEAN] r03/B: metrics={'write_pts_per_sec': 1862841.3, 'write_p50_ms': 0.743, 'write_p95_ms': 1.454, 'write_p99_ms': 1.993, 'write_max_ms': 14.268, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7801.56, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=2.96->2.99 VmHWM=63.28MiB srv_cpu_avg=210.57% max=220.31%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / ab-bins）
+
+> 试验进度：6/6 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `ab-bins`（交错顺序 `A -> B` × 3 轮）
+- **CPU 核绑定**: Server=`4,6,8,9`, Client=`2,10,11,13`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `A` | 1,793,465.0 | 1.89 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,504.2 | 0 | 0.0 | 3.87→3.27 | 61.34 | CLEAN |
+| 1 | `B` | 1,692,345.8 | 2.04 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,095.9 | 0 | 0.0 | 3.52→2.98 | 62.68 | CLEAN |
+| 2 | `A` | 1,738,405.0 | 1.92 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,295.5 | 0 | 0.0 | 3.29→2.94 | 61.41 | CLEAN |
+| 2 | `B` | 1,870,705.0 | 1.78 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,822.5 | 0 | 0.0 | 3.33→2.82 | 62.39 | CLEAN |
+| 3 | `A` | 1,798,265.7 | 1.69 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,535.4 | 0 | 0.0 | 3.15→2.67 | 61.87 | CLEAN |
+| 3 | `B` | 1,862,841.3 | 1.99 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,801.6 | 0 | 0.0 | 2.96→2.99 | 63.28 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `A` Median (IQR) | `B` Median (IQR) | 差值 (`B - A`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,793,465.000 (29,930.350) | 1,862,841.300 (89,179.600) | +69,376.300 |
+| `write_p50_ms` | 0.875 (0.026) | 0.769 (0.096) | -0.106 |
+| `write_p95_ms` | 1.505 (0.057) | 1.454 (0.111) | -0.051 |
+| `write_p99_ms` | 1.885 (0.116) | 1.993 (0.131) | +0.108 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,504.190 (119.965) | 7,801.560 (363.285) | +297.370 |
+
+> CLEAN 样本数：`A` = 3/3，`B` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `A` | 3 | rexdb-flusher:8.3/8.97(x1); rexdb-http-work:198.48/201.33(x64); rexdb-wal-commi:7.3/7.98(x1) | 4974(main):0/0; 5057:0/0 |
+| 1 | `B` | 3 | rexdb-flusher:11.62/12.96(x1); rexdb-http-work:205.76/211.28(x64); rexdb-wal-commi:7.3/7.97(x1) | 5371(main):0/0; 5458:0/0 |
+| 2 | `A` | 3 | rexdb-flusher:10.96/14.93(x1); rexdb-http-work:204.92/212.36(x64); rexdb-wal-commi:7.64/7.98(x1) | 5904(main):0/0; 5991:0/0 |
+| 2 | `B` | 3 | rexdb-flusher:10.61/15.89(x1); rexdb-http-work:193.09/197.29(x64); rexdb-wal-commi:7.3/7.97(x1) | 6344(main):0/0; 6425:0/0 |
+| 3 | `A` | 3 | rexdb-flusher:8.96/9.97(x1); rexdb-http-work:206.77/209.74(x64); rexdb-wal-commi:7.3/7.95(x1) | 6741(main):0/0; 6824:0/0 |
+| 3 | `B` | 3 | rexdb-flusher:8.97/8.97(x1); rexdb-http-work:188.99/199.37(x64); rexdb-wal-commi:7.31/7.97(x1) | 7350(main):0/0; 7431:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `A` | 4 | 0 | 3/10 | 3/10 |
+| 1 | `B` | 4 | 0 | 0/10 | 0/10 |
+| 2 | `A` | 4 | 0 | 0/10 | 0/10 |
+| 2 | `B` | 4 | 0 | 0/10 | 0/10 |
+| 3 | `A` | 4 | 0 | 4/10 | 4/10 |
+| 3 | `B` | 4 | 0 | 4/10 | 4/10 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `A` | 3 | 217.4 | 219.17 | 219.26 | 2.174/2.193 | 4:50.84/51.52; 6:55.78/57.84; 8:57.21/58.82; 9:52.58/56.7 |
+| 1 | `B` | 3 | 228.33 | 231.12 | 231.22 | 2.283/2.312 | 4:56.81/60.78; 6:53.04/55.1; 8:59.38/63.37; 9:55.72/57.73 |
+| 2 | `A` | 3 | 225.52 | 231.56 | 232.3 | 2.255/2.323 | 4:56.73/61.22; 6:51.29/61; 8:54.53/63; 9:54.4/54.64 |
+| 2 | `B` | 3 | 215.66 | 221.02 | 221.44 | 2.157/2.214 | 4:58.07/64; 6:58.23/60.82; 8:54.97/60; 9:38.63/43.16 |
+| 3 | `A` | 3 | 227.68 | 230.36 | 230.6 | 2.277/2.306 | 4:60.54/62.63; 6:47.82/50; 8:52.05/57.14; 9:59.19/59.6 |
+| 3 | `B` | 3 | 210.57 | 219.51 | 220.31 | 2.106/2.203 | 4:58.08/64; 6:50.25/58.16; 8:53.22/55.88; 9:50.92/55.45 |
+
+Saved summary JSON -> /root/h_out/e5c_ab_t10/summary.json
+Saved summary MD   -> /root/h_out/e5c_ab_t10/summary.md
+--- tier 30
+[auto-pin] selected server_cpus=2,5,6,11, client_cpus=4,9,10,15
+
+=== Round 1 [A] port=46467 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 2,5,6,11 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:46467 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765908550000 compact_before=False
+[read-only] read_p50=0.356ms read_p99=0.682ms qps=11732.6 errors=0
+Result [CLEAN] r01/A: metrics={'write_pts_per_sec': 1838010.2, 'write_p50_ms': 0.859, 'write_p95_ms': 1.532, 'write_p99_ms': 1.886, 'write_max_ms': 10.271, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7690.85, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.72->3.22 VmHWM=63.18MiB srv_cpu_avg=223.99% max=234.31%
+
+=== Round 1 [B] port=41752 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 2,5,6,11 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:41752 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765909570000 compact_before=False
+[read-only] read_p50=0.416ms read_p99=0.826ms qps=10174.8 errors=0
+Result [CLEAN] r01/B: metrics={'write_pts_per_sec': 1862447.1, 'write_p50_ms': 0.85, 'write_p95_ms': 1.475, 'write_p99_ms': 1.808, 'write_max_ms': 13.227, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7774.08, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.47->3.17 VmHWM=64.67MiB srv_cpu_avg=223.07% max=226.82%
+
+=== Round 2 [A] port=48105 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 2,5,6,11 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:48105 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765911330000 compact_before=False
+[read-only] read_p50=0.441ms read_p99=0.876ms qps=10125.3 errors=0
+Result [CLEAN] r02/A: metrics={'write_pts_per_sec': 1891315.6, 'write_p50_ms': 0.838, 'write_p95_ms': 1.415, 'write_p99_ms': 1.726, 'write_max_ms': 13.363, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7918.06, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.35->3.0 VmHWM=62.46MiB srv_cpu_avg=222.26% max=231.72%
+
+=== Round 2 [B] port=43602 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 2,5,6,11 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:43602 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765911930000 compact_before=False
+[read-only] read_p50=0.52ms read_p99=1.01ms qps=8270.3 errors=0
+Result [CLEAN] r02/B: metrics={'write_pts_per_sec': 1899861.9, 'write_p50_ms': 0.831, 'write_p95_ms': 1.46, 'write_p99_ms': 1.754, 'write_max_ms': 21.808, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7969.41, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.22->3.19 VmHWM=63.64MiB srv_cpu_avg=222.52% max=234.31%
+
+=== Round 3 [A] port=47228 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 2,5,6,11 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:47228 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765914100000 compact_before=False
+[read-only] read_p50=0.488ms read_p99=1.021ms qps=8668.7 errors=0
+Result [CLEAN] r03/A: metrics={'write_pts_per_sec': 2113152.5, 'write_p50_ms': 0.644, 'write_p95_ms': 1.327, 'write_p99_ms': 1.577, 'write_max_ms': 15.947, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 8871.99, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.13->3.12 VmHWM=63.59MiB srv_cpu_avg=210.77% max=223.3%
+
+=== Round 3 [B] port=51581 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 2,5,6,11 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:51581 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1765909940000 compact_before=False
+[read-only] read_p50=0.359ms read_p99=0.735ms qps=11104.7 errors=0
+Result [CLEAN] r03/B: metrics={'write_pts_per_sec': 1860130.6, 'write_p50_ms': 0.83, 'write_p95_ms': 1.528, 'write_p99_ms': 1.871, 'write_max_ms': 14.796, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7806.31, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.46->3.3 VmHWM=61.18MiB srv_cpu_avg=219.23% max=233.12%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / ab-bins）
+
+> 试验进度：6/6 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `ab-bins`（交错顺序 `A -> B` × 3 轮）
+- **CPU 核绑定**: Server=`2,5,6,11`, Client=`4,9,10,15`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `A` | 1,838,010.2 | 1.89 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,690.9 | 0 | 0.0 | 3.72→3.22 | 63.18 | CLEAN |
+| 1 | `B` | 1,862,447.1 | 1.81 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,774.1 | 0 | 0.0 | 3.47→3.17 | 64.67 | CLEAN |
+| 2 | `A` | 1,891,315.6 | 1.73 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,918.1 | 0 | 0.0 | 3.35→3.0 | 62.46 | CLEAN |
+| 2 | `B` | 1,899,861.9 | 1.75 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,969.4 | 0 | 0.0 | 3.22→3.19 | 63.64 | CLEAN |
+| 3 | `A` | 2,113,152.5 | 1.58 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 8,872.0 | 0 | 0.0 | 3.13→3.12 | 63.59 | CLEAN |
+| 3 | `B` | 1,860,130.6 | 1.87 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,806.3 | 0 | 0.0 | 3.46→3.3 | 61.18 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `A` Median (IQR) | `B` Median (IQR) | 差值 (`B - A`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,891,315.600 (137,571.150) | 1,862,447.100 (19,865.650) | -28,868.500 |
+| `write_p50_ms` | 0.838 (0.108) | 0.831 (0.010) | -0.007 |
+| `write_p95_ms` | 1.415 (0.103) | 1.475 (0.034) | +0.060 |
+| `write_p99_ms` | 1.726 (0.155) | 1.808 (0.058) | +0.082 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,918.060 (590.570) | 7,806.310 (97.665) | -111.750 |
+
+> CLEAN 样本数：`A` = 3/3，`B` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `A` | 11 | rexdb-flusher:9.05/11.91(x1); rexdb-http-work:203.81/213.38(x64); rexdb-wal-commi:7.52/7.98(x1) | 10247(main):0/0; 10331:0/0 |
+| 1 | `B` | 11 | rexdb-flusher:9.68/14.95(x1); rexdb-http-work:202.53/210.37(x64); rexdb-wal-commi:7.6/8.97(x1) | 11486(main):0/0; 11572:0/0 |
+| 2 | `A` | 11 | rexdb-flusher:9.32/16.94(x1); rexdb-http-work:202.55/213.25(x64); rexdb-wal-commi:7.32/7.97(x1) | 12082(main):0/0; 12163:0/0 |
+| 2 | `B` | 11 | rexdb-flusher:9.41/14.94(x1); rexdb-http-work:202.97/219.34(x64); rexdb-wal-commi:7.33/8.97(x1) | 12705(main):0/0; 12788:0/0 |
+| 3 | `A` | 10 | rexdb-flusher:9.97/16.95(x1); rexdb-http-work:190.24/206.36(x64); rexdb-wal-commi:7.48/10.97(x1) | 13242(main):0/0; 13325:0/0 |
+| 3 | `B` | 11 | rexdb-flusher:9.58/14.91(x1); rexdb-http-work:199.45/219.17(x64); rexdb-wal-commi:7.05/7.97(x1) | 13818(main):0/0; 13899:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `A` | 12 | 0 | 0/27 | 0/27 |
+| 1 | `B` | 12 | 0 | 4/30 | 4/30 |
+| 2 | `A` | 12 | 0 | 3/31 | 3/31 |
+| 2 | `B` | 12 | 0 | 4/31 | 4/31 |
+| 3 | `A` | 11 | 0 | 4/30 | 4/30 |
+| 3 | `B` | 12 | 0 | 0/29 | 0/29 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `A` | 11 | 223.99 | 231.81 | 234.31 | 2.24/2.343 | 2:55.59/65; 5:57.97/63.37; 6:53.62/62; 11:52.38/59.38 |
+| 1 | `B` | 11 | 223.07 | 226.57 | 226.82 | 2.231/2.268 | 2:56.83/63.64; 5:55.58/63; 6:55.44/64; 11:53.66/59.79 |
+| 2 | `A` | 11 | 222.26 | 231.46 | 231.72 | 2.223/2.317 | 2:57.79/67.35; 5:53.74/62.63; 6:54.54/61.76; 11:53.14/66.02 |
+| 2 | `B` | 11 | 222.52 | 234.3 | 234.31 | 2.225/2.343 | 2:53.91/60.4; 5:57.08/66.67; 6:53.47/60.42; 11:53.14/62.38 |
+| 3 | `A` | 10 | 210.77 | 222.85 | 223.3 | 2.108/2.233 | 2:49.68/54.64; 5:51.88/62.75; 6:51.65/57.29; 11:51.15/57.58 |
+| 3 | `B` | 11 | 219.23 | 231.41 | 233.12 | 2.192/2.331 | 2:49.18/59.41; 5:58.65/65; 6:52.12/57.43; 11:56.87/65.69 |
+
+Saved summary JSON -> /root/h_out/e5c_ab_t30/summary.json
+Saved summary MD   -> /root/h_out/e5c_ab_t30/summary.md
+--- tier 60
+[auto-pin] selected server_cpus=1,2,4,6, client_cpus=0,3,7,13
+
+=== Round 1 [A] port=59502 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 1,2,4,6 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:59502 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766013590000 compact_before=False
+[read-only] read_p50=0.547ms read_p99=1.028ms qps=7940.1 errors=0
+Result [CLEAN] r01/A: metrics={'write_pts_per_sec': 1885899.5, 'write_p50_ms': 0.831, 'write_p95_ms': 1.508, 'write_p99_ms': 1.81, 'write_max_ms': 16.821, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7881.85, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.37->3.05 VmHWM=67.38MiB srv_cpu_avg=224.07% max=238.17%
+
+=== Round 1 [B] port=54880 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 1,2,4,6 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:54880 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766019290000 compact_before=False
+[read-only] read_p50=0.384ms read_p99=0.745ms qps=12183.9 errors=0
+Result [CLEAN] r01/B: metrics={'write_pts_per_sec': 2109981.4, 'write_p50_ms': 0.674, 'write_p95_ms': 1.361, 'write_p99_ms': 1.65, 'write_max_ms': 17.808, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 8806.53, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.08->3.16 VmHWM=60.84MiB srv_cpu_avg=208.19% max=233.28%
+
+=== Round 2 [A] port=48808 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 1,2,4,6 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:48808 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766017180000 compact_before=False
+[read-only] read_p50=0.386ms read_p99=0.798ms qps=10748.1 errors=0
+Result [CLEAN] r02/A: metrics={'write_pts_per_sec': 1885026.7, 'write_p50_ms': 0.814, 'write_p95_ms': 1.515, 'write_p99_ms': 1.905, 'write_max_ms': 17.753, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7867.08, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.42->2.99 VmHWM=61.42MiB srv_cpu_avg=218.6% max=234.45%
+
+=== Round 2 [B] port=55292 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 1,2,4,6 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:55292 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766005690000 compact_before=False
+[read-only] read_p50=0.525ms read_p99=0.997ms qps=8210.7 errors=0
+Result [CLEAN] r02/B: metrics={'write_pts_per_sec': 1812239.5, 'write_p50_ms': 0.889, 'write_p95_ms': 1.602, 'write_p99_ms': 1.987, 'write_max_ms': 23.636, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7565.83, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.01->3.35 VmHWM=64.26MiB srv_cpu_avg=225.93% max=235.22%
+
+=== Round 3 [A] port=47113 dir=/dev/shm/rexdb_ab_e5c/A ===
+Server cmd: taskset -c 1,2,4,6 /root/rexdb_a/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/A --bind 127.0.0.1:47113 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766012390000 compact_before=False
+[read-only] read_p50=0.467ms read_p99=1.023ms qps=8809.1 errors=0
+Result [CLEAN] r03/A: metrics={'write_pts_per_sec': 1837250.0, 'write_p50_ms': 0.886, 'write_p95_ms': 1.531, 'write_p99_ms': 1.864, 'write_max_ms': 14.149, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7677.02, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.49->3.25 VmHWM=61.77MiB srv_cpu_avg=227.27% max=235.24%
+
+=== Round 3 [B] port=59434 dir=/dev/shm/rexdb_ab_e5c/B ===
+Server cmd: taskset -c 1,2,4,6 /root/rexdb_b/target/release/rexdb-server --data-dir /dev/shm/rexdb_ab_e5c/B --bind 127.0.0.1:59434 --max-memory-mb 256 --compact-interval-secs 15 --compact-interval-secs 0
+[read-only] 15s readers=4 mode=process query_end_ts=1766003760000 compact_before=False
+[read-only] read_p50=0.388ms read_p99=0.723ms qps=11164.0 errors=0
+Result [CLEAN] r03/B: metrics={'write_pts_per_sec': 1899018.1, 'write_p50_ms': 0.832, 'write_p95_ms': 1.472, 'write_p99_ms': 1.843, 'write_max_ms': 24.107, 'read_qps': 0.0, 'read_p50_ms': 0.0, 'read_p99_ms': 0.0, 'read_last_qps': 0.0, 'read_last_p50_ms': 0.0, 'read_last_p99_ms': 0.0, 'read_agg_qps': 0.0, 'read_agg_p50_ms': 0.0, 'read_agg_p99_ms': 0.0, 'data_time_rate_x': 7964.2, 'query_window_end_ts_max': 0.0, 'errors': 0.0, 'rejected_items': 0.0} wa_max=0.0% load=3.28->3.17 VmHWM=62.38MiB srv_cpu_avg=219.08% max=226.1%
+
+[done] all trials complete.
+
+# RexDB 共享服务器去噪基准测试报告（B4 / ab-bins）
+
+> 试验进度：6/6 完成。
+
+## 1. 实验配置与隔离参数
+
+- **Suite / Mode**: `b4` / `ab-bins`（交错顺序 `A -> B` × 3 轮）
+- **CPU 核绑定**: Server=`1,2,4,6`, Client=`0,3,7,13`（宿主机总核数 `16`）
+- **客户端模式**: `client_mode=process`（b4 mixed：process=每 worker 独立进程，thread=单进程 GIL 共享，用于量化客户端放大）
+- **调度提权**: `boost_server=False`
+- **负载门控 / 脏样本阈值**: `load1 <= 0.25 * ncpu`, `wa_max <= 15.0%`, `load_delta <= 0.25 * ncpu`
+- **内存预算 / 预热**: `--max-memory-mb 256`, `warmup=5s`
+
+## 2. 逐轮明细与噪声判定
+
+| 轮次 | 组别 | 写吞吐 (pts/s) | 写 P99 (ms) | 读 QPS | 读 P99 (ms) | 读LAST P99 (ms) | 读AGG P99 (ms) | 窗口 | 数据时间倍率 | 窗口右端 max (ms) | wa_max (%) | load1 (前→后) | VmHWM (MiB) | 状态 |
+|---:|---|---:|---:|---:|---:|---:|---:|---|---:|---:|---:|---|---:|---|
+| 1 | `A` | 1,885,899.5 | 1.81 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,881.9 | 0 | 0.0 | 3.37→3.05 | 67.38 | CLEAN |
+| 1 | `B` | 2,109,981.4 | 1.65 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 8,806.5 | 0 | 0.0 | 3.08→3.16 | 60.84 | CLEAN |
+| 2 | `A` | 1,885,026.7 | 1.91 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,867.1 | 0 | 0.0 | 3.42→2.99 | 61.42 | CLEAN |
+| 2 | `B` | 1,812,239.5 | 1.99 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,565.8 | 0 | 0.0 | 3.01→3.35 | 64.26 | CLEAN |
+| 3 | `A` | 1,837,250.0 | 1.86 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,677.0 | 0 | 0.0 | 3.49→3.25 | 61.77 | CLEAN |
+| 3 | `B` | 1,899,018.1 | 1.84 | 0.0 | 0.00 | 0.00 | 0.00 | sliding | 7,964.2 | 0 | 0.0 | 3.28→3.17 | 62.38 | CLEAN |
+
+## 3. CLEAN 样本中位数（Median）与四分位距（IQR）汇总
+
+| 指标 | `A` Median (IQR) | `B` Median (IQR) | 差值 (`B - A`) |
+|---|---:|---:|---:|
+| `write_pts_per_sec` | 1,885,026.700 (24,324.750) | 1,899,018.100 (148,870.950) | +13,991.400 |
+| `write_p50_ms` | 0.831 (0.036) | 0.832 (0.108) | +0.001 |
+| `write_p95_ms` | 1.515 (0.012) | 1.472 (0.120) | -0.043 |
+| `write_p99_ms` | 1.864 (0.047) | 1.843 (0.169) | -0.021 |
+| `read_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_last_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_qps` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p50_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `read_agg_p99_ms` | 0.000 (0.000) | 0.000 (0.000) | +0.000 |
+| `data_time_rate_x` | 7,867.080 (102.415) | 7,964.200 (620.350) | +97.120 |
+
+> CLEAN 样本数：`A` = 3/3，`B` = 3/3。
+
+## 4. 服务端 CPU 采样口径（仅记录归因用，不参与 CLEAN/DIRTY 判定）
+
+- `noise.server_cpu.proc.avg/p95/max_pct`：服务端进程总占用，由 `/proc/<pid>/stat` 的 utime+stime 逐秒差分除以采样间隔得出，**一个核 = 100%**（多线程可超过 100%）；`busy_cores_avg/max` 为换算成忙碌核数的值（= pct/100）。
+- `noise.server_cpu.cores.<N>.avg/max_pct`：所绑各核（`--server-cpus`，支持 `1,5,6,7`、`0-7`、`0-2,6`）的忙碌率，由 `/proc/stat` 的 `cpu<N>` 行逐秒差分得出；busy = user+nice+system+irq+softirq+steal（**不含 idle 与 iowait**），分母为同 8 个字段的差分之和。
+- `noise.server_cpu.thread_last_cpu_avg_share`（可选）：服务端各线程按 `/proc/<pid>/task/<tid>/stat` 第 39 字段（processor）**最后一次运行所在核**的近似占比——采样时刻快照，非逐线程利用率。
+- 每秒原始样本保存在 `summary.json` 各试验的 `noise.server_cpu.samples`（含 `ts_epoch_ms`）。归因口径（E5）：服务端 CPU 接近所绑核数 × 100% → CPU 饱和；CPU 明显未打满但读延迟仍高 → 引擎内竞争。
+- `noise.active_files`：试验窗口内每秒请求一次 `GET /health` 取 `active_files`（与 CPU 采样同一节拍，仅记录）。字段：`sample_count` / `sample_errors`（请求失败只计数，不影响试验与 CLEAN/DIRTY）／`first` / `last` / `min` / `max`；逐秒原始序列在 `noise.active_files.series`（含 `ts_epoch_ms`）。
+- `noise.server_cpu.threads`：服务端按线程采样（每秒读 `/proc/<pid>/task/<tid>/stat` 的 utime+stime 差分 + `comm`，一个核 = 100%）。有名线程按 `comm` 归组（内核截断 15 字符：`rexdb-wal-committer`→`rexdb-wal-commit`、`rexdb-http-worker-N`→`rexdb-http-work`）；`comm` 等于进程名的线程归为 unnamed——**基线版本里周期 Compaction 的维护线程与 accept 循环线程没有命名，无法按名与主线程区分**；某个无名线程占用高时，结合它是否只在 Compaction 周期出现来判断（这是推测，不是实测）。`by_name[name].avg/max_pct` 为该组线程的合计占用，`count` 为组内最大并发线程数；`unnamed` 逐线程列出（tid、是否主线程、avg/max）。逐秒原始样本在 `noise.server_cpu.samples[*].threads`。
+- `noise.client_cpu`：压测客户端进程树（驱动父进程 + 全部子进程，进程模式下即每个写/读 worker）每秒的合计 CPU（一个核 = 100%）。字段：`proc_count`（树内最大进程数）/ `total_pct.avg/p95/max` / `busy_cores_avg` / `samples`（逐秒原始值）；根进程不可读只计 `sample_errors`。**E5 用法：服务端总占用接近所绑核数 × 100% → CPU 饱和；`rexdb-flusher` 或无名线程（维护）接近 100% → 主要是刷盘或 Compaction 在占 CPU；客户端 CPU 接近其核数 × 100% 说明客户端自己成了瓶颈，读延迟数字不可信。**以上采样均只记录，不参与 CLEAN/DIRTY 判定。
+
+| 轮次 | 组别 | 线程样本数 | 有名组 avg/max (%) | unnamed 线程 avg/max (%) |
+|---:|---|---:|---|---|
+| 1 | `A` | 24 | rexdb-flusher:9.66/16.94(x1); rexdb-http-work:204.63/223.23(x64); rexdb-wal-commi:7.46/8.97(x1) | 14550(main):0/0; 14634:0/0 |
+| 1 | `B` | 22 | rexdb-flusher:10/16.94(x1); rexdb-http-work:188.46/213.34(x64); rexdb-wal-commi:7.38/8.97(x1) | 15273(main):0/0; 15357:0/0 |
+| 2 | `A` | 24 | rexdb-flusher:9.37/13.73(x1); rexdb-http-work:199.48/219.33(x64); rexdb-wal-commi:7.51/8.97(x1) | 17153(main):0/0; 17238:0/0 |
+| 2 | `B` | 24 | rexdb-flusher:9.46/16.95(x1); rexdb-http-work:206.59/219.28(x64); rexdb-wal-commi:7.3/7.97(x1) | 19776(main):0/0; 19856:0/0 |
+| 3 | `A` | 24 | rexdb-flusher:8.96/16.95(x1); rexdb-http-work:208.65/219.28(x64); rexdb-wal-commi:7.26/8.97(x1) | 20631(main):0/0; 20714:0/0 |
+| 3 | `B` | 22 | rexdb-flusher:9.78/16.93(x1); rexdb-http-work:199.52/208.3(x64); rexdb-wal-commi:7.65/8.97(x1) | 21493(main):0/0; 21577:0/0 |
+
+| 轮次 | 组别 | af 样本数 | af 采样错误 | af min/max | af first/last |
+|---:|---|---:|---:|---|---|
+| 1 | `A` | 25 | 0 | 0/60 | 0/60 |
+| 1 | `B` | 23 | 0 | 4/60 | 4/60 |
+| 2 | `A` | 25 | 0 | 0/59 | 0/59 |
+| 2 | `B` | 25 | 0 | 0/60 | 0/60 |
+| 3 | `A` | 25 | 0 | 4/58 | 4/58 |
+| 3 | `B` | 23 | 0 | 0/58 | 0/58 |
+
+| 轮次 | 组别 | 样本数 | 进程 avg (%) | 进程 p95 (%) | 进程 max (%) | 忙碌核 avg/max | 各核 avg/max (%) |
+|---:|---|---:|---:|---:|---:|---|---|
+| 1 | `A` | 24 | 224.07 | 235.89 | 238.17 | 2.241/2.382 | 1:55.55/66; 2:55.83/65.35; 4:55.84/66; 6:53.26/65 |
+| 1 | `B` | 22 | 208.19 | 229.19 | 233.28 | 2.082/2.333 | 1:49.8/57.73; 2:51.44/59.18; 4:52.74/68.93; 6:48.91/58.51 |
+| 2 | `A` | 24 | 218.6 | 233.99 | 234.45 | 2.186/2.345 | 1:55.58/63; 2:54.45/66.35; 4:57.08/64.71; 6:51.85/60 |
+| 2 | `B` | 24 | 225.93 | 233.79 | 235.22 | 2.259/2.352 | 1:57/68.69; 2:55.72/66; 4:55.38/62; 6:54.24/62.75 |
+| 3 | `A` | 24 | 227.27 | 234.12 | 235.24 | 2.273/2.352 | 1:58.64/70; 2:55.68/63.37; 4:55.01/62.89; 6:53.86/63.73 |
+| 3 | `B` | 22 | 219.08 | 225.21 | 226.1 | 2.191/2.261 | 1:53.73/63.11; 2:53.64/63.37; 4:55.89/65.66; 6:51.37/62.24 |
+
+Saved summary JSON -> /root/h_out/e5c_ab_t60/summary.json
+Saved summary MD   -> /root/h_out/e5c_ab_t60/summary.md
+=== R5 B compact_full verification
+server_pid=22257
+health=ok
+writes_done=3x600 rows
+files_before=0 active_files_before=0
+--- POST /api/v1/admin/compact (compact_full)
+compact_resp={"inner_compactions":0,"cross_compactions":0,"input_files":0,"output_files":0,"rows_dropped":0,"peak_memory_bytes":0}
+compact_gate_ok inner=0 cross=0 in=0 out=0 rows_dropped=0 peak_mem=0
+files_after=0 active_files_after=0
+POINT_MISMATCH dev=root.h1.dev ts=1766300000000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766299980000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300000000,"last_ts":1766300000000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300030000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766299980000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300030000,"last_ts":1766300030000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300060000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300040000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300060000,"last_ts":1766300060000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300090000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300040000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300090000,"last_ts":1766300090000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300120000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300100000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300120000,"last_ts":1766300120000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300150000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300100000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300150000,"last_ts":1766300150000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300180000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300160000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300180000,"last_ts":1766300180000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300210000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300160000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300210000,"last_ts":1766300210000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300240000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300220000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300240000,"last_ts":1766300240000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300270000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300220000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300270000,"last_ts":1766300270000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300300000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300280000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300300000,"last_ts":1766300300000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300330000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300280000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300330000,"last_ts":1766300330000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300360000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300340000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300360000,"last_ts":1766300360000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300390000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300340000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300390000,"last_ts":1766300390000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300420000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300400000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300420000,"last_ts":1766300420000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300450000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300400000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300450000,"last_ts":1766300450000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300480000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300460000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300480000,"last_ts":1766300480000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300510000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300460000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300510000,"last_ts":1766300510000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300540000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300520000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300540000,"last_ts":1766300540000}]}
+POINT_MISMATCH dev=root.h1.dev ts=1766300570000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300520000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300570000,"last_ts":1766300570000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300000000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766299980000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300000000,"last_ts":1766300000000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300030000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766299980000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300030000,"last_ts":1766300030000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300060000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300040000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300060000,"last_ts":1766300060000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300090000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300040000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300090000,"last_ts":1766300090000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300120000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300100000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300120000,"last_ts":1766300120000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300150000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300100000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300150000,"last_ts":1766300150000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300180000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300160000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300180000,"last_ts":1766300180000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300210000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300160000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300210000,"last_ts":1766300210000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300240000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300220000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300240000,"last_ts":1766300240000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300270000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300220000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300270000,"last_ts":1766300270000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300300000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300280000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300300000,"last_ts":1766300300000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300330000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300280000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300330000,"last_ts":1766300330000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300360000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300340000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300360000,"last_ts":1766300360000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300390000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300340000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300390000,"last_ts":1766300390000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300420000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300400000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300420000,"last_ts":1766300420000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300450000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300400000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300450000,"last_ts":1766300450000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300480000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300460000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300480000,"last_ts":1766300480000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300510000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300460000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300510000,"last_ts":1766300510000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300540000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300520000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300540000,"last_ts":1766300540000}]}
+POINT_MISMATCH dev=root.h1.dev2 ts=1766300570000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300520000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300570000,"last_ts":1766300570000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300000000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766299980000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300000000,"last_ts":1766300000000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300030000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766299980000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300030000,"last_ts":1766300030000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300060000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300040000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300060000,"last_ts":1766300060000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300090000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300040000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300090000,"last_ts":1766300090000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300120000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300100000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300120000,"last_ts":1766300120000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300150000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300100000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300150000,"last_ts":1766300150000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300180000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300160000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300180000,"last_ts":1766300180000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300210000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300160000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300210000,"last_ts":1766300210000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300240000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300220000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300240000,"last_ts":1766300240000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300270000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300220000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300270000,"last_ts":1766300270000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300300000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300280000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300300000,"last_ts":1766300300000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300330000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300280000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300330000,"last_ts":1766300330000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300360000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300340000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300360000,"last_ts":1766300360000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300390000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300340000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300390000,"last_ts":1766300390000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300420000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300400000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300420000,"last_ts":1766300420000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300450000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300400000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300450000,"last_ts":1766300450000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300480000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300460000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300480000,"last_ts":1766300480000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300510000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300460000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300510000,"last_ts":1766300510000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300540000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300520000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300540000,"last_ts":1766300540000}]}
+POINT_MISMATCH dev=root.h1.dev3 ts=1766300570000 want=1.0 got={"type":"curve","points":[{"bucket_ts":1766300520000,"count":1,"min":1,"max":1,"avg":1,"is_filled":false,"sum":1,"first":1,"last":1,"first_ts":1766300570000,"last_ts":1766300570000}]}
+point_check_bad=60 (of 60)
+count_range dev=root.h1.dev resp={"type":"curve","points":[{"bucket_ts":1766296800000,"count":201,"min":1,"max":3,"avg":1.9950248756218905,"is_filled":false,"sum":401,"first":1,"last":1,"first_ts":1766300000000,"last_ts":1766300200000}]}
+count_range dev=root.h1.dev2 resp={"type":"curve","points":[{"bucket_ts":1766296800000,"count":201,"min":1,"max":3,"avg":1.9950248756218905,"is_filled":false,"sum":401,"first":1,"last":1,"first_ts":1766300000000,"last_ts":1766300200000}]}
+count_range dev=root.h1.dev3 resp={"type":"curve","points":[{"bucket_ts":1766296800000,"count":201,"min":1,"max":3,"avg":1.9950248756218905,"is_filled":false,"sum":401,"first":1,"last":1,"first_ts":1766300000000,"last_ts":1766300200000}]}
+server_stop_exit=0
+files_after_stop=0
+COMPACT_FULL_FAIL
+=== R6 fd-leak check A vs B (60s mixed, default compaction)
+[A] server_pid=27518 bin=/root/rexdb_a/target/release/rexdb-server
+[A] bench_exit=0
+[A] deleted_fds=0 deleted_rxf_fds=0 (while running)
+[A] write_errors=0 rejected=0 read_failures=0 failure_counts={'timeout': 0, 'conn_reset': 0, 'conn_refused': 0, 'http_4xx': 0, 'http_5xx': 0, 'other': 0} gate=OK
+[A] server_stop_exit=0
+[A] rxf_files_after_stop=213
+[A]   /dev/shm/rexdb_fd_A/data/data/p_1782576000000/seq_000393.rxf
+[A]   /dev/shm/rexdb_fd_A/data/data/p_1782576000000/seq_000392.rxf
+[A]   /dev/shm/rexdb_fd_A/data/data/p_1782489600000/seq_000391.rxf
+[A]   /dev/shm/rexdb_fd_A/data/data/p_1782403200000/seq_000390.rxf
+[A]   /dev/shm/rexdb_fd_A/data/data/p_1782316800000/seq_000389.rxf
+[A] FDLEAK_OK
+[B] server_pid=30259 bin=/root/rexdb_b/target/release/rexdb-server
+[B] bench_exit=0
+[B] deleted_fds=0 deleted_rxf_fds=0 (while running)
+[B] write_errors=0 rejected=0 read_failures=0 failure_counts={'timeout': 0, 'conn_reset': 0, 'conn_refused': 0, 'http_4xx': 0, 'http_5xx': 0, 'other': 0} gate=OK
+[B] server_stop_exit=0
+[B] rxf_files_after_stop=271
+[B]   /dev/shm/rexdb_fd_B/data/data/p_1783094400000/seq_000378.rxf
+[B]   /dev/shm/rexdb_fd_B/data/data/p_1783008000000/seq_000377.rxf
+[B]   /dev/shm/rexdb_fd_B/data/data/p_1783008000000/seq_000375.rxf
+[B]   /dev/shm/rexdb_fd_B/data/data/p_1782921600000/seq_000376.rxf
+[B]   /dev/shm/rexdb_fd_B/data/data/p_1782921600000/seq_000374.rxf
+[B] FDLEAK_CHECK_MANUAL (deleted_rxf=0)
+FDLEAK_DONE
+H_DONE
