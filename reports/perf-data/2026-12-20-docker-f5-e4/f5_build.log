@@ -1,0 +1,101 @@
+#0 building with "default" instance using docker driver
+
+#1 [internal] load build definition from Dockerfile
+#1 transferring dockerfile: 1.92kB done
+#1 DONE 0.0s
+
+#2 [internal] load metadata for docker.io/library/rust:1.100-alpine
+#2 DONE 0.0s
+
+#3 [internal] load .dockerignore
+#3 transferring context: 2B done
+#3 DONE 0.0s
+
+#4 [builder 1/8] FROM docker.io/library/rust:1.100-alpine
+#4 DONE 0.0s
+
+#5 [internal] load build context
+#5 transferring context: 848.98kB 0.0s done
+#5 DONE 0.0s
+
+#6 [builder 2/8] RUN apk add --no-cache musl-dev
+#6 4.103 OK: 198.0 MiB in 31 packages
+#6 DONE 4.2s
+
+#7 [builder 3/8] WORKDIR /src
+#7 DONE 0.0s
+
+#8 [builder 4/8] COPY Cargo.toml Cargo.lock ./
+#8 DONE 0.0s
+
+#9 [builder 5/8] COPY crates ./crates
+#9 DONE 0.0s
+
+#10 [builder 6/8] RUN set -eux;     case "amd64" in       amd64|x86_64) RUST_TARGET="x86_64-unknown-linux-musl" ;;       arm64|aarch64) RUST_TARGET="aarch64-unknown-linux-musl" ;;       *) echo "Unsupported architecture: amd64" >&2; exit 1 ;;     esac;     rustup target add "${RUST_TARGET}";     RUSTFLAGS="-C target-feature=+crt-static"       cargo build --release --locked --target "${RUST_TARGET}" -p rexdb-server;     cp "target/${RUST_TARGET}/release/rexdb-server" /tmp/rexdb-server;     strip /tmp/rexdb-server || true
+#10 1.311 + RUST_TARGET=x86_64-unknown-linux-musl
+#10 1.311 + rustup target add x86_64-unknown-linux-musl
+#10 1.368 info: component rust-std is up to date
+#10 1.369 + RUSTFLAGS='-C target-feature=+crt-static' cargo build --release --locked --target x86_64-unknown-linux-musl -p rexdb-server
+#10 1.457     Updating crates.io index
+#10 4.609  Downloading crates ...
+#10 5.556   Downloaded cfg-if v1.0.5
+#10 6.425   Downloaded lz4_flex v0.11.7
+#10 6.460   Downloaded thiserror-impl v2.0.21
+#10 6.558   Downloaded thiserror v2.0.21
+#10 6.772   Downloaded twox-hash v2.1.5
+#10 6.871   Downloaded quote v1.0.47
+#10 7.000   Downloaded unicode-ident v1.0.27
+#10 7.052   Downloaded proc-macro2 v1.0.107
+#10 7.075   Downloaded serde_core v1.0.230
+#10 7.101   Downloaded serde_derive v1.0.230
+#10 7.126   Downloaded crc32fast v1.5.6
+#10 7.129   Downloaded serde v1.0.230
+#10 7.527   Downloaded syn v3.0.10
+#10 7.577    Compiling proc-macro2 v1.0.107
+#10 7.577    Compiling quote v1.0.47
+#10 7.577    Compiling unicode-ident v1.0.27
+#10 7.577    Compiling serde_core v1.0.230
+#10 7.577    Compiling serde v1.0.230
+#10 7.577    Compiling thiserror v2.0.21
+#10 7.577    Compiling crc32fast v1.5.6
+#10 7.578    Compiling twox-hash v2.1.5
+#10 7.578    Compiling cfg-if v1.0.5
+#10 7.673    Compiling lz4_flex v0.11.7
+#10 8.719    Compiling syn v3.0.10
+#10 11.49    Compiling thiserror-impl v2.0.21
+#10 11.49    Compiling serde_derive v1.0.230
+#10 15.41    Compiling rexdb-common v0.1.0 (/src/crates/rexdb-common)
+#10 15.63    Compiling rexdb-encoding v0.1.0 (/src/crates/rexdb-encoding)
+#10 15.63    Compiling rexdb-schema v0.1.0 (/src/crates/rexdb-schema)
+#10 15.87    Compiling rexdb-file v0.1.0 (/src/crates/rexdb-file)
+#10 16.34    Compiling rexdb-storage v0.1.0 (/src/crates/rexdb-storage)
+#10 17.61    Compiling rexdb-query v0.1.0 (/src/crates/rexdb-query)
+#10 17.85    Compiling rexdb-server v0.1.0 (/src/crates/rexdb-server)
+#10 45.33     Finished `release` profile [optimized] target(s) in 43.95s
+#10 45.34 + cp target/x86_64-unknown-linux-musl/release/rexdb-server /tmp/rexdb-server
+#10 45.34 + strip /tmp/rexdb-server
+#10 DONE 45.4s
+
+#11 [builder 7/8] RUN mkdir -p /rootfs/var/lib/rexdb /rootfs/etc/rexdb &&     chown -R 65532:65532 /rootfs/var/lib/rexdb /rootfs/etc/rexdb
+#11 DONE 0.2s
+
+#12 [builder 8/8] COPY rexdb.conf.example /rootfs/etc/rexdb/rexdb.conf.example
+#12 DONE 0.0s
+
+#13 [runtime 1/4] COPY --from=builder /tmp/rexdb-server /usr/local/bin/rexdb-server
+#13 DONE 0.0s
+
+#14 [runtime 2/4] COPY --from=builder --chown=65532:65532 /rootfs/var/lib/rexdb /var/lib/rexdb
+#14 DONE 0.0s
+
+#15 [runtime 3/4] COPY --from=builder --chown=65532:65532 /rootfs/etc/rexdb /etc/rexdb
+#15 DONE 0.0s
+
+#16 [runtime 4/4] WORKDIR /var/lib/rexdb
+#16 DONE 0.0s
+
+#17 exporting to image
+#17 exporting layers 0.0s done
+#17 writing image sha256:14102346c8a513d9e6e3b891943816c3d8a4d5b83d2e48b7c7dc1ef0a081c356 done
+#17 naming to docker.io/library/rexdb:latest done
+#17 DONE 0.0s
