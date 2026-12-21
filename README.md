@@ -288,3 +288,7 @@ python3 scripts/perf_http_bench.py --help
 - 系统性功能与非法操作测试方案：`docs/systematic-test-plan.md`
 - 性能基准测试方案：`docs/PERF_TEST_PLAN.md`
 - 下一阶段工程演进计划：`docs/NEXT_PHASE_PLAN.md`
+
+## 开源协议
+
+本项目基于 [Apache-2.0](LICENSE) 开源协议发布（与根 `Cargo.toml` 中 `license = "Apache-2.0"` 声明一致）。
