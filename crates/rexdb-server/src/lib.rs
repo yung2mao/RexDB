@@ -1483,4 +1483,213 @@ mod tests {
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    fn send_http_full(
+        addr: SocketAddr,
+        method: &str,
+        path: &str,
+        basic_auth: Option<(&str, &str)>,
+        body: &str,
+    ) -> (u16, String, String) {
+        let mut stream = TcpStream::connect(addr).unwrap();
+        let auth_hdr = match basic_auth {
+            Some((u, p)) => format!(
+                "Authorization: Basic {}\r\n",
+                base64_encode(format!("{u}:{p}").as_bytes())
+            ),
+            None => String::new(),
+        };
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: localhost\r\n{auth_hdr}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(req.as_bytes()).unwrap();
+        stream.flush().unwrap();
+
+        let mut resp = String::new();
+        stream.read_to_string(&mut resp).unwrap();
+        let (head, body_out) = resp
+            .split_once("\r\n\r\n")
+            .map(|(h, b)| (h.to_string(), b.to_string()))
+            .unwrap_or_else(|| (resp.clone(), String::new()));
+        let status_code = head
+            .lines()
+            .next()
+            .and_then(|l| l.split_whitespace().nth(1))
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status_code, head, body_out)
+    }
+
+    /// Strict line-by-line validator for Prometheus text exposition format 0.0.4.
+    fn assert_valid_prometheus_exposition(body: &str) {
+        assert!(body.ends_with('\n'), "prometheus body must end with newline");
+        let mut seen_help = std::collections::HashSet::new();
+        let mut seen_type = std::collections::HashSet::new();
+        let mut sample_count = 0usize;
+
+        for (idx, line) in body.lines().enumerate() {
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(rest) = line.strip_prefix("# HELP ") {
+                let mut parts = rest.splitn(2, ' ');
+                let name = parts.next().unwrap();
+                let desc = parts.next().unwrap_or("");
+                assert!(!name.is_empty() && !desc.is_empty(), "bad HELP on line {idx}: {line}");
+                seen_help.insert(name.to_string());
+            } else if let Some(rest) = line.strip_prefix("# TYPE ") {
+                let mut parts = rest.split_whitespace();
+                let name = parts.next().unwrap();
+                let mtype = parts.next().unwrap_or("");
+                assert!(
+                    matches!(mtype, "counter" | "gauge" | "histogram" | "summary" | "untyped"),
+                    "invalid TYPE '{mtype}' on line {idx}: {line}"
+                );
+                assert!(parts.next().is_none(), "extra tokens in TYPE on line {idx}: {line}");
+                seen_type.insert(name.to_string());
+            } else {
+                assert!(!line.starts_with('#'), "unexpected comment line {idx}: {line}");
+                let (metric_part, val_str) = line
+                    .rsplit_once(' ')
+                    .unwrap_or_else(|| panic!("missing space separator on line {idx}: {line}"));
+                let _val: f64 = val_str
+                    .parse()
+                    .unwrap_or_else(|_| panic!("non-numeric sample value '{val_str}' on line {idx}: {line}"));
+                let metric_name = match metric_part.split_once('{') {
+                    Some((name, labels_rest)) => {
+                        assert!(labels_rest.ends_with('}'), "unclosed labels on line {idx}: {line}");
+                        name
+                    }
+                    None => metric_part,
+                };
+                assert!(
+                    seen_help.contains(metric_name) && seen_type.contains(metric_name),
+                    "metric '{metric_name}' missing # HELP or # TYPE declaration"
+                );
+                sample_count += 1;
+            }
+        }
+        assert!(sample_count >= 10, "expected >= 10 prometheus samples, got {sample_count}");
+    }
+
+    #[test]
+    fn test_a2_2_prometheus_metrics_endpoints_and_json_compat() {
+        let dir = std::env::temp_dir().join("rexdb_a2_2_prom_metrics");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        auth.create_role("obs").unwrap();
+        auth.grant_rule(
+            "obs",
+            AclRule {
+                scope: AclScope::Global,
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_role("tenant_only").unwrap();
+        auth.grant_rule(
+            "tenant_only",
+            AclRule {
+                scope: AclScope::PathPrefix("root.t1".into()),
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("prom", "prom-pass").unwrap();
+        auth.grant_role("prom", "obs").unwrap();
+        auth.create_user("alice", "alice-pass").unwrap();
+        auth.grant_role("alice", "tenant_only").unwrap();
+
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                auth_enabled: true,
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        // Auth parity: /metrics and /api/v1/metrics?format=prometheus enforce 401/403 identically
+        for ep in ["/metrics", "/api/v1/metrics?format=prometheus"] {
+            assert_eq!(send_http_full(addr, "GET", ep, None, "").0, 401, "{ep}");
+            assert_eq!(
+                send_http_full(addr, "GET", ep, Some(("alice", "alice-pass")), "").0,
+                403,
+                "{ep}"
+            );
+        }
+
+        // 1. GET /metrics returns standard Prometheus text exposition format + exact Content-Type
+        let (code, head, body1) =
+            send_http_full(addr, "GET", "/metrics", Some(("prom", "prom-pass")), "");
+        assert_eq!(code, 200, "body={body1}");
+        assert!(
+            head.contains("Content-Type: text/plain; version=0.0.4; charset=utf-8"),
+            "head={head}"
+        );
+        assert_valid_prometheus_exposition(&body1);
+        for required in [
+            r#"rexdb_requests_total{route="write_ilp"}"#,
+            r#"rexdb_requests_failed_total{route="admin"}"#,
+            "rexdb_active_files 0",
+            r#"rexdb_memory_used_bytes{pool="write_buffer"}"#,
+            r#"rexdb_memory_used_bytes{pool="meta_index"}"#,
+            r#"rexdb_memory_used_bytes{pool="query_exec"}"#,
+            r#"rexdb_memory_used_bytes{pool="compaction"}"#,
+            "rexdb_memory_watermark_level 0",
+            "rexdb_compaction_total 0",
+            "rexdb_compaction_failed_total 0",
+            "rexdb_compaction_last_duration_ms 0",
+        ] {
+            assert!(body1.contains(required), "missing '{required}' in:\n{body1}");
+        }
+
+        // 2. GET /api/v1/metrics?format=prometheus returns Prometheus text format too
+        let (code, head2, body2) = send_http_full(
+            addr,
+            "GET",
+            "/api/v1/metrics?format=prometheus",
+            Some(("prom", "prom-pass")),
+            "",
+        );
+        assert_eq!(code, 200);
+        assert!(
+            head2.contains("Content-Type: text/plain; version=0.0.4; charset=utf-8"),
+            "head={head2}"
+        );
+        assert_valid_prometheus_exposition(&body2);
+
+        // 3. GET /api/v1/metrics without params keeps 100% JSON compatibility
+        let (code, head_json, body_json) = send_http_full(
+            addr,
+            "GET",
+            "/api/v1/metrics",
+            Some(("prom", "prom-pass")),
+            "",
+        );
+        assert_eq!(code, 200);
+        assert!(head_json.contains("Content-Type: application/json"), "head={head_json}");
+        assert!(body_json.contains(r#""active_files":0"#), "body={body_json}");
+        assert!(body_json.contains(r#""requests_total""#), "body={body_json}");
+
+        // 4. Unsupported format -> 400
+        let (code_bad, _, _) = send_http_full(
+            addr,
+            "GET",
+            "/api/v1/metrics?format=xml",
+            Some(("prom", "prom-pass")),
+            "",
+        );
+        assert_eq!(code_bad, 400);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

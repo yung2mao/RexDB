@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError};
+use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError, WatermarkLevel};
 use rexdb_file::ColumnData;
 use rexdb_query::{QueryEngine, QueryResult};
 use rexdb_schema::{AuthSession, AuthStore, Privilege};
@@ -14,7 +14,7 @@ use rexdb_storage::{CompactionStats, RexEngine};
 
 use crate::http::{
     json_escape, read_http_request, write_http_html_ka, write_http_json, write_http_json_ka,
-    HttpRequest,
+    write_http_text_ka, HttpRequest,
 };
 use crate::ilp::{parse_ilp_batch_lenient, IlpLine, IlpValue};
 
@@ -732,6 +732,27 @@ fn handle_single_request(
                 ),
             }
         }
+        ("GET", "/metrics") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
+                }
+            }
+            let body = build_metrics_prometheus(engine, telemetry, counters);
+            let ok = write_http_text_ka(
+                stream,
+                200,
+                "OK",
+                PROMETHEUS_CONTENT_TYPE,
+                &body,
+                keep_alive,
+            )
+            .is_ok();
+            counters.record(category, !ok);
+            return ok;
+        }
         ("GET", "/api/v1/metrics") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
@@ -740,7 +761,34 @@ fn handle_single_request(
                     return ok;
                 }
             }
-            (200, "OK", build_metrics_json(engine, telemetry, counters))
+            match req.query_param("format") {
+                None => (200, "OK", build_metrics_json(engine, telemetry, counters)),
+                Some(f) if f.eq_ignore_ascii_case("json") => {
+                    (200, "OK", build_metrics_json(engine, telemetry, counters))
+                }
+                Some(f) if f.eq_ignore_ascii_case("prometheus") => {
+                    let body = build_metrics_prometheus(engine, telemetry, counters);
+                    let ok = write_http_text_ka(
+                        stream,
+                        200,
+                        "OK",
+                        PROMETHEUS_CONTENT_TYPE,
+                        &body,
+                        keep_alive,
+                    )
+                    .is_ok();
+                    counters.record(category, !ok);
+                    return ok;
+                }
+                Some(other) => (
+                    400,
+                    "Bad Request",
+                    format!(
+                        r#"{{"error":"Unsupported metrics format '{}' (expected json or prometheus)"}}"#,
+                        json_escape(other)
+                    ),
+                ),
+            }
         }
         ("GET", "/api/v1/schema") => {
             if let Some(sess) = session_opt.as_ref() {
@@ -985,6 +1033,118 @@ fn handle_admin_ttl(
             format!(r#"{{"status":"ok","updated":{},"reclaimed":false}}"#, updated),
         )
     }
+}
+
+const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+fn prom_escape_label_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn watermark_level_code(level: WatermarkLevel) -> u8 {
+    match level {
+        WatermarkLevel::Normal => 0,
+        WatermarkLevel::Warning75 => 1,
+        WatermarkLevel::Throttle90 => 2,
+        WatermarkLevel::CircuitBreak95 => 3,
+    }
+}
+
+/// Renders Prometheus text exposition format (0.0.4) with zero external crates.
+fn build_metrics_prometheus(
+    engine: &RexEngine,
+    telemetry: &CompactionTelemetry,
+    counters: &RequestCounters,
+) -> String {
+    use std::fmt::Write as _;
+
+    let pool = engine.memory_pool();
+    let mut out = String::with_capacity(1024);
+
+    out.push_str("# HELP rexdb_requests_total Cumulative HTTP requests handled by route category.\n");
+    out.push_str("# TYPE rexdb_requests_total counter\n");
+    for cat in RequestCategory::ALL {
+        let v = counters.total[cat.index()].load(Ordering::Relaxed);
+        let _ = writeln!(
+            out,
+            "rexdb_requests_total{{route=\"{}\"}} {v}",
+            prom_escape_label_value(cat.name())
+        );
+    }
+
+    out.push_str("# HELP rexdb_requests_failed_total Cumulative failed HTTP requests (5xx or write error) by route category.\n");
+    out.push_str("# TYPE rexdb_requests_failed_total counter\n");
+    for cat in RequestCategory::ALL {
+        let v = counters.failed[cat.index()].load(Ordering::Relaxed);
+        let _ = writeln!(
+            out,
+            "rexdb_requests_failed_total{{route=\"{}\"}} {v}",
+            prom_escape_label_value(cat.name())
+        );
+    }
+
+    out.push_str("# HELP rexdb_active_files Number of active .rxf data files in the current storage version.\n");
+    out.push_str("# TYPE rexdb_active_files gauge\n");
+    let _ = writeln!(out, "rexdb_active_files {}", engine.active_file_count());
+
+    out.push_str("# HELP rexdb_memory_used_bytes Current memory bytes reserved per internal memory pool.\n");
+    out.push_str("# TYPE rexdb_memory_used_bytes gauge\n");
+    for (label, kind) in [
+        ("write_buffer", MemoryPoolKind::WriteBuffer),
+        ("meta_index", MemoryPoolKind::MetaAndIndex),
+        ("query_exec", MemoryPoolKind::QueryExecution),
+        ("compaction", MemoryPoolKind::Compaction),
+    ] {
+        let _ = writeln!(
+            out,
+            "rexdb_memory_used_bytes{{pool=\"{}\"}} {}",
+            prom_escape_label_value(label),
+            pool.pool_used_bytes(kind)
+        );
+    }
+
+    out.push_str("# HELP rexdb_memory_watermark_level Current memory watermark level (0=Normal, 1=Warning75, 2=Throttle90, 3=CircuitBreak95).\n");
+    out.push_str("# TYPE rexdb_memory_watermark_level gauge\n");
+    let _ = writeln!(
+        out,
+        "rexdb_memory_watermark_level {}",
+        watermark_level_code(pool.watermark_level())
+    );
+
+    out.push_str("# HELP rexdb_compaction_total Total background compaction runs attempted.\n");
+    out.push_str("# TYPE rexdb_compaction_total counter\n");
+    let _ = writeln!(
+        out,
+        "rexdb_compaction_total {}",
+        telemetry.total.load(Ordering::Relaxed)
+    );
+
+    out.push_str("# HELP rexdb_compaction_failed_total Total background compaction runs that failed.\n");
+    out.push_str("# TYPE rexdb_compaction_failed_total counter\n");
+    let _ = writeln!(
+        out,
+        "rexdb_compaction_failed_total {}",
+        telemetry.failed_total.load(Ordering::Relaxed)
+    );
+
+    out.push_str("# HELP rexdb_compaction_last_duration_ms Duration of the most recent background compaction run in milliseconds.\n");
+    out.push_str("# TYPE rexdb_compaction_last_duration_ms gauge\n");
+    let _ = writeln!(
+        out,
+        "rexdb_compaction_last_duration_ms {}",
+        telemetry.last_duration_ms.load(Ordering::Relaxed)
+    );
+
+    out
 }
 
 fn build_metrics_json(
@@ -1945,5 +2105,14 @@ mod tests {
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_a2_2_prometheus_label_escaping() {
+        assert_eq!(prom_escape_label_value("simple_route"), "simple_route");
+        assert_eq!(
+            prom_escape_label_value("a\\b\"c\nd"),
+            "a\\\\b\\\"c\\nd"
+        );
     }
 }
