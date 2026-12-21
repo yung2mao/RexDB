@@ -61,6 +61,10 @@ pub enum UserAction {
 pub enum CliCommand {
     Serve(ServerArgs),
     Repair { data_dir: PathBuf },
+    Restore {
+        backup_dir: PathBuf,
+        data_dir: PathBuf,
+    },
     User { data_dir: PathBuf, action: UserAction },
     Help,
     Version,
@@ -72,6 +76,7 @@ rexdb-server - energy-focused time-series storage server
 Usage:
   rexdb-server [OPTIONS]
   rexdb-server repair [--data-dir <dir>]
+  rexdb-server restore --backup-dir <dir> --data-dir <dir>
   rexdb-server user [--data-dir <dir>] create-user <username> <password>
   rexdb-server user [--data-dir <dir>] create-role <role>
   rexdb-server user [--data-dir <dir>] grant-role <username> <role>
@@ -252,6 +257,46 @@ fn parse_user_subcommand(rest: &[String]) -> Result<(PathBuf, UserAction), Strin
 
     Ok((data_dir, action))
 }
+fn parse_restore_subcommand(rest: &[String]) -> Result<(PathBuf, PathBuf), String> {
+    let mut backup_dir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if arg.starts_with("--") && arg.contains('=') {
+            return Err(format!(
+                "unsupported 'key=value' form '{arg}'; pass the value as a separate argument"
+            ));
+        }
+        match arg {
+            "--backup-dir" => {
+                let v = take_value(rest, &mut i, arg)?;
+                if v.trim().is_empty() {
+                    return Err("'--backup-dir' cannot be empty".into());
+                }
+                backup_dir = Some(PathBuf::from(v));
+            }
+            "--data-dir" => {
+                let v = take_value(rest, &mut i, arg)?;
+                if v.trim().is_empty() {
+                    return Err("'--data-dir' cannot be empty".into());
+                }
+                data_dir = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unrecognized option '{other}' for 'restore'"));
+            }
+            other => {
+                return Err(format!("unrecognized argument '{other}' for 'restore'"));
+            }
+        }
+    }
+    let backup_dir =
+        backup_dir.ok_or_else(|| "restore requires '--backup-dir <dir>'".to_string())?;
+    let data_dir = data_dir.ok_or_else(|| "restore requires '--data-dir <dir>'".to_string())?;
+    Ok((backup_dir, data_dir))
+}
+
 fn parse_subcommand(name: &str, rest: &[String]) -> Result<(PathBuf, Vec<String>), String> {
     let mut data_dir = PathBuf::from("./rexdb_data");
     let mut pos: Vec<String> = Vec::new();
@@ -351,6 +396,13 @@ pub fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
                 return Err(format!("unrecognized argument '{p}' for 'repair'"));
             }
             Ok(CliCommand::Repair { data_dir })
+        }
+        Some("restore") => {
+            let (backup_dir, data_dir) = parse_restore_subcommand(&rest[1..])?;
+            Ok(CliCommand::Restore {
+                backup_dir,
+                data_dir,
+            })
         }
         Some("user") => {
             let (data_dir, action) = parse_user_subcommand(&rest[1..])?;
@@ -574,6 +626,26 @@ mod tests {
         // Unknown option inside a subcommand is rejected.
         assert!(parse_cli(&args(&["repair", "--bogus"])).is_err());
         assert!(parse_cli(&args(&["user", "--bogus", "create-user"])).is_err());
+
+        // Restore subcommand parsing
+        let cmd = parse_cli(&args(&[
+            "restore",
+            "--backup-dir",
+            "/tmp/bkp",
+            "--data-dir",
+            "/tmp/restored",
+        ]))
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::Restore {
+                backup_dir: PathBuf::from("/tmp/bkp"),
+                data_dir: PathBuf::from("/tmp/restored"),
+            }
+        );
+        assert!(parse_cli(&args(&["restore", "--backup-dir", "/tmp/bkp"])).is_err());
+        assert!(parse_cli(&args(&["restore", "--data-dir", "/tmp/restored"])).is_err());
+        assert!(parse_cli(&args(&["restore", "--bogus", "x"])).is_err());
     }
 
     #[test]

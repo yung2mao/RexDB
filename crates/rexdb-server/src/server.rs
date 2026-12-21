@@ -244,7 +244,8 @@ fn classify_request(req: &HttpRequest) -> RequestCategory {
         ("POST", "/api/v1/admin/flush")
         | ("POST", "/api/v1/admin/compact")
         | ("POST", "/api/v1/admin/verify")
-        | ("POST", "/api/v1/admin/ttl") => RequestCategory::Admin,
+        | ("POST", "/api/v1/admin/ttl")
+        | ("POST", "/api/v1/admin/backup") => RequestCategory::Admin,
         ("POST", "/api/v1/query") => classify_sql(&req.body),
         _ => RequestCategory::Other,
     }
@@ -865,6 +866,16 @@ fn handle_single_request(
             }
             handle_admin_ttl(&req.body, &req.query, engine)
         }
+        ("POST", "/api/v1/admin/backup") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
+                }
+            }
+            handle_admin_backup(&req.body, engine, auth)
+        }
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
 
@@ -872,6 +883,68 @@ fn handle_single_request(
     // H10: 5xx is a failed request; a dropped connection counts as failed too.
     counters.record(category, status >= 500 || !ok);
     ok
+}
+
+fn handle_admin_backup(
+    body: &str,
+    engine: &RexEngine,
+    auth: &AuthStore,
+) -> (u16, &'static str, String) {
+    let target_dir = match rexdb_storage::extract_json_string_field(body, "target_dir") {
+        Ok(Some(dir)) if !dir.trim().is_empty() => dir,
+        Ok(_) => {
+            return (
+                400,
+                "Bad Request",
+                r#"{"error":"Missing or empty 'target_dir' in JSON request body"}"#.into(),
+            );
+        }
+        Err(e) => {
+            return (
+                400,
+                "Bad Request",
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            );
+        }
+    };
+
+    let auth_bytes = match auth.snapshot_wal_bytes() {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                500,
+                "Internal Server Error",
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            );
+        }
+    };
+
+    match engine.hot_backup(std::path::Path::new(&target_dir), Some(&auth_bytes)) {
+        Ok(rep) => (
+            200,
+            "OK",
+            format!(
+                r#"{{"status":"ok","target_dir":"{}","files_copied":{},"total_bytes":{},"duration_ms":{}}}"#,
+                json_escape(&rep.target_dir),
+                rep.files_copied,
+                rep.total_bytes,
+                rep.duration_ms
+            ),
+        ),
+        Err(RexError::InvalidArgument(msg)) if msg.contains("target_dir_not_empty") => (
+            409,
+            "Conflict",
+            format!(r#"{{"error":"{}"}}"#, json_escape(&msg)),
+        ),
+        Err(e) => {
+            let (status, reason) = map_engine_error(&e);
+            (
+                status,
+                reason,
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            )
+        }
+    }
 }
 
 /// Applies TTL policy updates from the admin endpoint (H3).

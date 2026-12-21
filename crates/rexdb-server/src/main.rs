@@ -98,6 +98,24 @@ fn run_repair(data_dir: &Path) {
     }
 }
 
+fn run_restore(backup_dir: &Path, data_dir: &Path) {
+    match rexdb_storage::restore_backup(backup_dir, data_dir) {
+        Ok(rep) => {
+            println!(
+                r#"{{"status":"ok","backup_dir":"{}","data_dir":"{}","files_restored":{},"total_bytes":{}}}"#,
+                json_escape(&rep.backup_dir),
+                json_escape(&rep.data_dir),
+                rep.files_restored,
+                rep.total_bytes
+            );
+        }
+        Err(e) => {
+            eprintln!("Restore failed: {e}");
+            process::exit(1);
+        }
+    }
+}
+
 fn parse_privilege(s: &str) -> Result<Privilege, String> {
     match s.to_ascii_lowercase().as_str() {
         "read" => Ok(Privilege::Read),
@@ -336,6 +354,13 @@ fn main() {
         }
         CliCommand::Repair { data_dir } => {
             run_repair(&data_dir);
+            return;
+        }
+        CliCommand::Restore {
+            backup_dir,
+            data_dir,
+        } => {
+            run_restore(&backup_dir, &data_dir);
             return;
         }
         CliCommand::User { data_dir, action } => {

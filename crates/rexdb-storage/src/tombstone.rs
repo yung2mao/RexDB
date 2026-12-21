@@ -188,6 +188,15 @@ impl TombstoneStore {
         self.tombstones.is_empty()
     }
 
+    /// Serializes all active tombstones into an exact `tombstones.del` byte snapshot.
+    pub fn encode_snapshot_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.tombstones.len() * TOMBSTONE_REC_SIZE);
+        for t in &self.tombstones {
+            out.extend_from_slice(&encode_tombstone(t));
+        }
+        out
+    }
+
     /// Rewrites `tombstones.del` dropping tombstones strictly older than `min_active_ts`.
     pub fn prune_older_than(&mut self, min_active_ts: Timestamp) -> Result<usize> {
         let before = self.tombstones.len();

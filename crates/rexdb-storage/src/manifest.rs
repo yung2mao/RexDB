@@ -188,8 +188,9 @@ impl Manifest {
         Ok(())
     }
 
-    /// Atomically rewrites `MANIFEST` to a compact snapshot representing the current `VersionState`.
-    pub fn write_snapshot(&mut self) -> Result<()> {
+    /// Encodes the current `VersionState` into a self-contained compact `MANIFEST` byte buffer.
+    /// Used both for periodic snapshot compaction and for lock-free consistent hot backups.
+    pub fn encode_snapshot_bytes(&self) -> Vec<u8> {
         let mut edits = Vec::new();
         for f in self.state.files.values() {
             edits.push(VersionEdit::AddFile(f.clone()));
@@ -213,11 +214,16 @@ impl Manifest {
             edits.push(VersionEdit::SetDeviceTtl { device_id, ttl_ms });
         }
 
-        let frame = if edits.is_empty() {
+        if edits.is_empty() {
             Vec::new()
         } else {
             encode_batch_frame(&edits)
-        };
+        }
+    }
+
+    /// Atomically rewrites `MANIFEST` to a compact snapshot representing the current `VersionState`.
+    pub fn write_snapshot(&mut self) -> Result<()> {
+        let frame = self.encode_snapshot_bytes();
 
         let tmp_path = self.path.with_file_name("MANIFEST.tmp");
         {
