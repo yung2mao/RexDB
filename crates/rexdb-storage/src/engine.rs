@@ -1378,6 +1378,51 @@ impl RexEngine {
         Ok(best)
     }
 
+    /// Queries the latest numeric data point `(max_timestamp, value)` within `[start_ts, end_ts]`.
+    /// Deduplicates identical timestamps with latest-write-wins semantics (matching `query_range`),
+    /// respects tombstones and `expired_watermark`, and returns `Ok(None)` when no points match.
+    pub fn query_last_in_range(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<Option<(Timestamp, f64)>> {
+        if start_ts > end_ts {
+            // Still validate device/column existence and read circuit breaker
+            self.check_read_circuit_breaker()?;
+            let cat = self.catalog.read().unwrap();
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            let tpl = cat
+                .get_template(dev.template_id)
+                .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+            if tpl.column_by_id(col_id).is_none() {
+                return Err(RexError::SchemaMismatch(format!(
+                    "Column {col_id} not in template"
+                )));
+            }
+            return Ok(None);
+        }
+        if start_ts == i64::MIN && end_ts == i64::MAX {
+            return self.query_last(device_path, col_id);
+        }
+        let (ts, col) = self.query_range(device_path, col_id, start_ts, end_ts)?;
+        if ts.is_empty() {
+            return Ok(None);
+        }
+        let last_idx = ts.len() - 1;
+        let last_val = match col {
+            ColumnData::Float64(v) => Some(v[last_idx]),
+            ColumnData::Float32(v) => Some(v[last_idx] as f64),
+            ColumnData::Int64(v) => Some(v[last_idx] as f64),
+            ColumnData::Int32(v) => Some(v[last_idx] as f64),
+            _ => None,
+        };
+        Ok(last_val.map(|v| (ts[last_idx], v)))
+    }
+
     /// Queries raw `(timestamps, ColumnData)` across both persisted `.rxf` files (pinned via `Arc<Version>`)
     /// and in-memory MemTable (Immutable + Active), accounting memory against `QueryExecutionPool`
     /// and filtering out `.del` tombstones and points at/before monotonic `expired_watermark`.
@@ -1732,6 +1777,45 @@ impl RexEngine {
         }
     }
 
+    /// Exact custom-window rollup query for any positive `step_ms` (e.g. `10s`, `30s`, `2m`, `6h`, `1d`).
+    /// Backed by `query_range` so results are deduplicated, tombstone/watermark-filtered,
+    /// and protected by `QueryExecutionPool` (returns `MemoryLimitExceeded` -> HTTP 503 if over budget).
+    /// Empty buckets are never emitted or zero-filled.
+    pub fn query_rollup_custom(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        step_ms: i64,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<Vec<RollupBucket>> {
+        if step_ms <= 0 {
+            return Err(RexError::InvalidArgument(format!(
+                "Custom rollup window must be > 0 ms, got {step_ms}"
+            )));
+        }
+        if start_ts > end_ts {
+            self.check_read_circuit_breaker()?;
+            let cat = self.catalog.read().unwrap();
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            let tpl = cat
+                .get_template(dev.template_id)
+                .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+            if tpl.column_by_id(col_id).is_none() {
+                return Err(RexError::SchemaMismatch(format!(
+                    "Column {col_id} not in template"
+                )));
+            }
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .compute_exact_rollup_map_ms(device_path, col_id, step_ms, start_ts, end_ts)?
+            .into_values()
+            .collect())
+    }
+
     fn compute_exact_rollup_map(
         &self,
         device_path: &str,
@@ -1740,9 +1824,22 @@ impl RexEngine {
         start_ts: Timestamp,
         end_ts: Timestamp,
     ) -> Result<BTreeMap<Timestamp, RollupBucket>> {
+        self.compute_exact_rollup_map_ms(device_path, col_id, granularity.as_ms(), start_ts, end_ts)
+    }
+
+    fn compute_exact_rollup_map_ms(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        step_ms: i64,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<BTreeMap<Timestamp, RollupBucket>> {
         let (ts_vec, col_data) = self.query_range(device_path, col_id, start_ts, end_ts)?;
-        let step = granularity.as_ms();
         let mut exact: BTreeMap<Timestamp, RollupBucket> = BTreeMap::new();
+        let mut bucket_reservations: Vec<MemoryReservation> = Vec::new();
+        let mut unreserved_buckets: usize = 0;
+
         for (i, ts) in ts_vec.into_iter().enumerate() {
             let val_opt = match &col_data {
                 ColumnData::Float64(v) => Some(v[i]),
@@ -1752,13 +1849,31 @@ impl RexEngine {
                 _ => None,
             };
             if let Some(val) = val_opt {
-                let bts = align_bucket(ts, step, self.core.config.tz_offset_ms);
-                exact
-                    .entry(bts)
-                    .and_modify(|cur| cur.update(ts, val))
-                    .or_insert_with(|| RollupBucket::new(bts, ts, val));
+                let bts = align_bucket(ts, step_ms, self.core.config.tz_offset_ms);
+                if let Some(cur) = exact.get_mut(&bts) {
+                    cur.update(ts, val);
+                } else {
+                    unreserved_buckets += 1;
+                    if unreserved_buckets >= 64 {
+                        let res = self.memory_pool.try_reserve(
+                            MemoryPoolKind::QueryExecution,
+                            unreserved_buckets * (RollupBucket::BYTE_SIZE + 32),
+                        )?;
+                        bucket_reservations.push(res);
+                        unreserved_buckets = 0;
+                    }
+                    exact.insert(bts, RollupBucket::new(bts, ts, val));
+                }
             }
         }
+        if unreserved_buckets > 0 {
+            let res = self.memory_pool.try_reserve(
+                MemoryPoolKind::QueryExecution,
+                unreserved_buckets * (RollupBucket::BYTE_SIZE + 32),
+            )?;
+            bucket_reservations.push(res);
+        }
+        drop(bucket_reservations);
         Ok(exact)
     }
 

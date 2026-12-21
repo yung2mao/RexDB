@@ -745,11 +745,22 @@ fn sys_05_query_engine_energy_semantics_and_illegal_sql() {
         "SELECT * FROM",
         "SELECT LAST(no_such_col) FROM root.sys05.inv1",
         "SELECT LAST(power) FROM root.sys05.nonexistent",
-        "SELECT AVG(power) FROM root.sys05.inv1 WHERE time >= 0 AND time <= 100 GROUP BY TIME(7m)",
+        "SELECT AVG(power) FROM root.sys05.inv1 WHERE time >= 0 AND time <= 100 GROUP BY TIME(0m)",
+        "SELECT AVG(power) FROM root.sys05.inv1 WHERE time >= 0 AND time <= 100 GROUP BY TIME(-5m)",
+        "SELECT AVG(power) FROM root.sys05.inv1 WHERE time >= 0 AND time <= 100 GROUP BY TIME(7x)",
     ] {
         let (code, body) = send_http(handle.addr(), "POST", "/api/v1/query", None, bad_sql);
         assert_eq!(code, 400, "sql='{bad_sql}' got {code} body={body}");
     }
+    // v0.2.0 A1.2: custom window 7m is now valid
+    let (code, body) = send_http(
+        handle.addr(),
+        "POST",
+        "/api/v1/query",
+        None,
+        "SELECT AVG(power) FROM root.sys05.inv1 WHERE time >= 0 AND time <= 100 GROUP BY TIME(7m)",
+    );
+    assert_eq!(code, 200, "7m custom window should succeed: body={body}");
 
     handle.shutdown();
     let _ = fs::remove_dir_all(&dir);

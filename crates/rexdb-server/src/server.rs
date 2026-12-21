@@ -1495,7 +1495,98 @@ fn extract_sql_acl_target(sql: &str) -> Result<(Privilege, String)> {
     let after_from = cleaned[from_idx + 6..].trim_start();
     let target = scan_sql_target(after_from)
         .ok_or_else(|| RexError::InvalidArgument("SQL missing target device".into()))?;
+    // If the query uses table-model syntax `FROM <table> WHERE <tag>='val' ...`, resolve
+    // the ACL target to `tbl::<table>/<tag>=<val>...` so both Table and TenantTag ACLs match.
+    if !target.starts_with("tbl::") && !target.contains('.') && !target.contains('`') {
+        let rest = &after_from[target.len()..];
+        let rest_upper = rest.to_ascii_uppercase();
+        if let Some(where_idx) = rest_upper.find(" WHERE ") {
+            let where_body = &rest[where_idx + 7..];
+            let where_upper = where_body.to_ascii_uppercase();
+            let pred_slice = match where_upper.find(" GROUP BY ") {
+                Some(gb) => &where_body[..gb],
+                None => where_body,
+            };
+            let tags = extract_where_tag_pairs(pred_slice);
+            if !tags.is_empty() {
+                let mut resolved = format!("tbl::{target}");
+                for (k, v) in tags {
+                    resolved.push('/');
+                    resolved.push_str(&k);
+                    resolved.push('=');
+                    resolved.push_str(&v);
+                }
+                return Ok((priv_req, resolved));
+            }
+        }
+    }
     Ok((priv_req, target.to_string()))
+}
+
+fn extract_where_tag_pairs(where_clause: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in where_clause.split(|c| c == '\n') {
+        let mut start = 0usize;
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut segments = Vec::new();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'\'' || b == b'"' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_whitespace() {
+                let ws_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i + 3 <= bytes.len()
+                    && bytes[i..i + 3].eq_ignore_ascii_case(b"AND")
+                    && (i + 3 == bytes.len() || bytes[i + 3].is_ascii_whitespace())
+                {
+                    segments.push(&raw[start..ws_start]);
+                    i += 3;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    start = i;
+                    continue;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        segments.push(&raw[start..]);
+        for seg in segments {
+            let p = seg.trim();
+            if p.len() >= 4 && p.as_bytes()[..4].eq_ignore_ascii_case(b"TIME") {
+                continue;
+            }
+            if let Some((k, v)) = p.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if !key.is_empty()
+                    && !key.bytes().any(|b| b.is_ascii_whitespace())
+                    && val.len() >= 3
+                    && ((val.starts_with('\'') && val.ends_with('\''))
+                        || (val.starts_with('"') && val.ends_with('"')))
+                {
+                    out.push((key.to_string(), val[1..val.len() - 1].to_string()));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Lexes the device path that follows FROM (H5): whitespace inside backtick

@@ -1387,4 +1387,100 @@ mod tests {
         handle.shutdown();
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn test_a1_http_last_where_and_custom_time_windows() {
+        let dir = std::env::temp_dir().join("rexdb_a1_http_query_semantics");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = Arc::new(RexEngine::open(&dir, EngineConfig::default()).unwrap());
+        let auth = Arc::new(AuthStore::open(&dir).unwrap());
+        let handle = RexServer::new(
+            Arc::clone(&engine),
+            auth,
+            ServerConfig {
+                bind_addr: "127.0.0.1:0".into(),
+                ..Default::default()
+            },
+        )
+        .spawn()
+        .unwrap();
+        let addr = handle.addr();
+
+        let day0: i64 = 1_765_814_400_000;
+        let ilp = format!(
+            "root.a1.d1 v=10.0 {}\nroot.a1.d1 v=20.0 {}\nroot.a1.d1 v=30.0 {}\nroot.a1.d1 v=40.0 {}\n",
+            day0 + 1_000,
+            day0 + 5_000,
+            day0 + 25_000,
+            day0 + 130_000
+        );
+        assert_eq!(send_http(addr, "POST", "/api/v1/write/ilp", None, &ilp).0, 200);
+        assert_eq!(send_http(addr, "POST", "/api/v1/admin/flush", None, "").0, 200);
+
+        // A1.1: LAST with WHERE <=, >=, empty range (null, never 0), and 400 on bad timestamp
+        let (c, b) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            &format!("SELECT LAST(v) FROM root.a1.d1 WHERE time <= {}", day0 + 5_000),
+        );
+        assert_eq!(c, 200, "body={b}");
+        assert!(b.contains(&format!("\"timestamp\":{}", day0 + 5_000)), "body={b}");
+        assert!(b.contains("\"value\":20"), "body={b}");
+
+        let (c, b) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            &format!("SELECT LAST(v) FROM root.a1.d1 WHERE time >= {}", day0 + 999_999),
+        );
+        assert_eq!(c, 200, "body={b}");
+        assert_eq!(b, r#"{"type":"last","timestamp":null,"value":null}"#);
+
+        let (c, _) = send_http(
+            addr,
+            "POST",
+            "/api/v1/query",
+            None,
+            "SELECT LAST(v) FROM root.a1.d1 WHERE time <= not_a_ts",
+        );
+        assert_eq!(c, 400);
+
+        // A1.2: Custom window 10s (omits empty bucket at day0 + 10_000) and 2m
+        let sql_10s = format!(
+            "SELECT AVG(v) FROM root.a1.d1 WHERE time >= {day0} AND time <= {} GROUP BY TIME(10s)",
+            day0 + 29_999
+        );
+        let (c, b) = send_http(addr, "POST", "/api/v1/query", None, &sql_10s);
+        assert_eq!(c, 200, "body={b}");
+        assert!(b.contains("\"count\":2"), "body={b}");
+        assert!(b.contains("\"avg\":15"), "body={b}");
+        assert!(!b.contains(&format!("\"bucket_ts\":{}", day0 + 10_000)), "empty bucket must not be emitted: {b}");
+
+        // Invalid custom windows -> 400
+        for bad_w in ["0s", "-5m", "10x", "abc"] {
+            let sql = format!(
+                "SELECT AVG(v) FROM root.a1.d1 WHERE time >= {day0} AND time <= {} GROUP BY TIME({bad_w})",
+                day0 + 29_999
+            );
+            let (c, b) = send_http(addr, "POST", "/api/v1/query", None, &sql);
+            assert_eq!(c, 400, "window={bad_w} body={b}");
+        }
+
+        // A1.2 QueryExecutionPool protection: pin QueryExecutionPool -> custom window returns 503
+        let pool = engine.memory_pool();
+        let qe_limit = pool.pool_limit_bytes(rexdb_common::MemoryPoolKind::QueryExecution);
+        let _pin = pool
+            .try_reserve(rexdb_common::MemoryPoolKind::QueryExecution, qe_limit)
+            .unwrap();
+        let (c, b) = send_http(addr, "POST", "/api/v1/query", None, &sql_10s);
+        assert_eq!(c, 503, "expected 503 when QueryExecutionPool exhausted: body={b}");
+        drop(_pin);
+
+        handle.shutdown();
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
