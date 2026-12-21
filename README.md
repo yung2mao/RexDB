@@ -45,9 +45,11 @@ curl -s 127.0.0.1:6655/health
 
 ### 3. 创建管理员与读写用户（启用 `--auth` 时）
 
-HTTP 认证采用 **HTTP Basic Auth**（请求头 `Authorization: Basic <base64(user:pass)>`，在 `curl` 中使用 `-u 'user:pass'`）。`rexdb-server user` 子命令支持 `create-role` / `grant` / `create-user` / `grant-role`；权限级别支持 `read|write|delete|admin`，作用域支持 `global`（或 `*`）、`path:<prefix>`、`table:<name>`、`tag:<table>:<key>=<val>`。
+HTTP 认证采用 **HTTP Basic Auth**（请求头 `Authorization: Basic <base64(user:pass)>`，在 `curl` 中使用 `-u 'user:pass'`）。`rexdb-server user` 子命令支持 `create-role` / `grant` / `create-user` / `grant-role`，以及用户管理子命令 `list-users` / `disable-user` / `enable-user` / `change-password`（`v0.2.0` 新增）；权限级别支持 `read|write|delete|admin`，作用域支持 `global`（或 `*`）、`path:<prefix>`、`table:<name>`、`tag:<table>:<key>=<val>`。
 
-报错行为（均以退出码 `1` 退出）：没有 `revoke-role` 子命令（撤销角色未实现，误用会得到 Usage 报错）；`set-password`（重置密码）未实现，同样只回 Usage；`create-user` 遇到已存在用户直接报错退出（`user already exists: <名字>`），不覆盖原密码与角色。
+用户管理子命令修改 `auth.wal` 后即时生效：服务端每次鉴权前检测文件变化并同步失效内存验证缓存，禁用/改密无需重启。`list-users` 仅输出用户名、角色与状态，不输出密码哈希或盐。
+
+报错行为（均以退出码 `1` 退出）：没有 `revoke-role` 子命令（撤销角色未实现，误用会得到 Usage 报错）；`set-password` 未实现，重置密码请使用 `change-password`；`create-user` 遇到已存在用户直接报错退出（`user already exists: <名字>`），不覆盖原密码与角色。
 
 ```bash
 # 创建管理员角色并授予全局 Admin 权限
@@ -81,7 +83,7 @@ curl -s -X POST 127.0.0.1:6655/api/v1/query \
   -d 'SELECT LAST(power_kw) FROM root.plant01.`inv@01`'
 # 示例响应：{"type":"last","timestamp":1765814460000,"value":132.4}
 
-# 查询 15 分钟均值曲线（支持 1m|5m|15m|1h 与 FILL(LINEAR|PREVIOUS|ZERO|NONE)）
+# 查询 15 分钟均值曲线（窗口支持 1m|5m|15m|1h 预聚合快速路径，及任意自定义窗口如 30s|2m|6h|1d；FILL(LINEAR|PREVIOUS|ZERO|NONE)）
 curl -s -X POST 127.0.0.1:6655/api/v1/query \
   -d 'SELECT AVG(power_kw) FROM root.plant01.`inv@01` WHERE time >= 1765814400000 AND time <= 1765821600000 GROUP BY TIME(15m) FILL(LINEAR)'
 # 示例响应：{"type":"curve","points":[{"bucket_ts":1765814400000,"count":2,"min":125.6,"max":132.4,"avg":129,"is_filled":false,"sum":258,"first":125.6,"last":132.4,"first_ts":1765814400000,"last_ts":1765814460000},...]}
@@ -94,7 +96,7 @@ curl -s -X POST 127.0.0.1:6655/api/v1/query \
 
 > 说明：`/api/v1/query` 还支持 `SELECT COUNTER_DELTA(col) FROM <dev> WHERE ... GROUP BY TIME(15m)`（返回 `{"type":"counter_deltas","points":[{"bucket_ts":...,"delta":...,"reset_detected":false}]}`）与 `DELETE FROM <dev> WHERE time >= T1 AND time <= T2`（需 `delete` 或 `admin` 权限，返回 `{"type":"deleted"}`）。
 
-> 查询语义边界（实测确认）：`SELECT LAST(col)` 会忽略 `WHERE` 子句，恒返回该序列的最新一个数据点——需要按时间范围取数请改用 `GROUP BY TIME(...)` 曲线查询；`GROUP BY TIME(...)` 当前仅支持 `1m`、`5m`、`15m`、`1h` 四种窗口。
+> 查询语义边界（`v0.2.0` 起，实测确认）：`SELECT LAST(col)` 支持 `WHERE` 条件过滤——无 `WHERE`（或仅有标签/设备过滤、无时间条件）时保持 O(1) 快速路径；带时间条件（`>=`/`>`/`<=`/`<`/`=`）时返回范围内最新一条记录（重复时间戳取最新写入值），范围内无数据返回空结果集，**不缺省补 0**。`GROUP BY TIME(<n><unit>)` 支持 `1m`/`5m`/`15m`/`1h` 四档预聚合快速路径，以及任意正整数自定义窗口 `s`/`m`/`h`/`d`（如 `30s`、`2m`、`6h`、`1d`）：自定义窗口走精确扫描并受内存池保护（超限返回 503），桶边界按服务器时区偏移（默认 `+08:00`）对齐，空桶不产出、不补 0。
 
 ### 5. 常用运维接口与离线校验
 
@@ -109,10 +111,23 @@ curl -s 127.0.0.1:6655/api/v1/metrics
 curl -s 127.0.0.1:6655/api/v1/schema
 curl -s 127.0.0.1:6655/api/v1/files
 
+# Prometheus 抓取（v0.2.0 新增）：
+#   GET /metrics 与 GET /api/v1/metrics?format=prometheus 返回 Prometheus 0.0.4 文本格式
+#   （Content-Type: text/plain; version=0.0.4; charset=utf-8，含 rexdb_requests_total / rexdb_memory_used_bytes 等指标）；
+#   无参 GET /api/v1/metrics 保持原有 JSON 格式 100% 不变
+curl -s 127.0.0.1:6655/metrics
+
 # 手动触发刷盘、合并、校验或 TTL 回收（开启 --auth 时需全局 Admin 权限，如 -u 'admin:StrongPass123!'）
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/flush
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/compact
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/verify
+
+# 在线热备份（v0.2.0 新增，需全局 Admin 权限，未认证 401 / 无权限 403）
+# 一致性点 = 发起备份时刻的已刷盘状态（WAL 已吸收进 .rxf）；备份期间读写与后台合并不阻塞
+# 目标目录必须不存在或为空目录，否则返回 409 Conflict；产物含 backup_manifest.json（逐文件 SHA-256）
+curl -s -X POST 127.0.0.1:6655/api/v1/admin/backup \
+  -d '{"target_dir":"/data/backup/rexdb-hot-20261221"}'
+# 示例响应：{"status":"ok","target_dir":"/data/backup/rexdb-hot-20261221","files_copied":7,"total_bytes":102400,"duration_ms":12}
 
 # 设置 TTL 并立即触发回收。参数可放在 POST 请求体（支持 & / \n / ; 分隔）或 URL 查询参数中，同名时请求体覆盖查询参数；任一参数非法则整个请求返回 400，不做部分更新
 curl -s -X POST 127.0.0.1:6655/api/v1/admin/ttl \
@@ -126,6 +141,12 @@ curl -s -X POST 127.0.0.1:6655/api/v1/admin/ttl \
 # 离线完整性校验（检查 schema.wal、Data WAL、MANIFEST、auth.wal 与所有 .rxf CRC32；仅接受 --data-dir）
 ./target/release/rexdb-server repair --data-dir ./rexdb_data
 # 示例输出：{"status":"ok","data_dir":"./rexdb_data","total_rxf_files":0,"ok_rxf_files":0,"corrupted_rxf_files":0}
+
+# 离线恢复（v0.2.0 新增）：将热备份目录恢复到目标数据目录（目标必须不存在或为空目录，拒绝覆盖）
+# 恢复前全量逐文件校验 SHA-256 与总字节数，任一不匹配立即失败（退出码 1，不留半成品）
+# manifest 内路径经防穿越校验（拒绝绝对路径、`..`、反斜杠、盘符）
+./target/release/rexdb-server restore --backup-dir /data/backup/rexdb-hot-20261221 --data-dir /var/lib/rexdb_restored
+# 示例输出：{"status":"ok","backup_dir":"/data/backup/rexdb-hot-20261221","data_dir":"/var/lib/rexdb_restored","files_restored":7,"total_bytes":102400}
 ```
 
 ## 核心配置与内存预算建议
