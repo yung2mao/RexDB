@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rexdb_common::{
     ColumnId, ColumnSchema, DataType, DeviceId, GlobalMemoryPool, MemoryPoolConfig, MemoryPoolKind,
@@ -15,6 +15,10 @@ use rexdb_file::{
 };
 use rexdb_schema::{DeviceEntry, SchemaCatalog, SchemaConfig, TemplateId};
 
+use crate::backup::{
+    copy_file_with_sha256, write_bytes_with_sha256, BackupFileEntry, BackupManifest, BackupReport,
+    BACKUP_MANIFEST_FILENAME, BACKUP_MANIFEST_VERSION,
+};
 use crate::compaction::{
     execute_compaction_task, plan_compactions, plan_full_compactions, CompactionStats,
     CompactionTask,
@@ -1378,6 +1382,51 @@ impl RexEngine {
         Ok(best)
     }
 
+    /// Queries the latest numeric data point `(max_timestamp, value)` within `[start_ts, end_ts]`.
+    /// Deduplicates identical timestamps with latest-write-wins semantics (matching `query_range`),
+    /// respects tombstones and `expired_watermark`, and returns `Ok(None)` when no points match.
+    pub fn query_last_in_range(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<Option<(Timestamp, f64)>> {
+        if start_ts > end_ts {
+            // Still validate device/column existence and read circuit breaker
+            self.check_read_circuit_breaker()?;
+            let cat = self.catalog.read().unwrap();
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            let tpl = cat
+                .get_template(dev.template_id)
+                .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+            if tpl.column_by_id(col_id).is_none() {
+                return Err(RexError::SchemaMismatch(format!(
+                    "Column {col_id} not in template"
+                )));
+            }
+            return Ok(None);
+        }
+        if start_ts == i64::MIN && end_ts == i64::MAX {
+            return self.query_last(device_path, col_id);
+        }
+        let (ts, col) = self.query_range(device_path, col_id, start_ts, end_ts)?;
+        if ts.is_empty() {
+            return Ok(None);
+        }
+        let last_idx = ts.len() - 1;
+        let last_val = match col {
+            ColumnData::Float64(v) => Some(v[last_idx]),
+            ColumnData::Float32(v) => Some(v[last_idx] as f64),
+            ColumnData::Int64(v) => Some(v[last_idx] as f64),
+            ColumnData::Int32(v) => Some(v[last_idx] as f64),
+            _ => None,
+        };
+        Ok(last_val.map(|v| (ts[last_idx], v)))
+    }
+
     /// Queries raw `(timestamps, ColumnData)` across both persisted `.rxf` files (pinned via `Arc<Version>`)
     /// and in-memory MemTable (Immutable + Active), accounting memory against `QueryExecutionPool`
     /// and filtering out `.del` tombstones and points at/before monotonic `expired_watermark`.
@@ -1732,6 +1781,45 @@ impl RexEngine {
         }
     }
 
+    /// Exact custom-window rollup query for any positive `step_ms` (e.g. `10s`, `30s`, `2m`, `6h`, `1d`).
+    /// Backed by `query_range` so results are deduplicated, tombstone/watermark-filtered,
+    /// and protected by `QueryExecutionPool` (returns `MemoryLimitExceeded` -> HTTP 503 if over budget).
+    /// Empty buckets are never emitted or zero-filled.
+    pub fn query_rollup_custom(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        step_ms: i64,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<Vec<RollupBucket>> {
+        if step_ms <= 0 {
+            return Err(RexError::InvalidArgument(format!(
+                "Custom rollup window must be > 0 ms, got {step_ms}"
+            )));
+        }
+        if start_ts > end_ts {
+            self.check_read_circuit_breaker()?;
+            let cat = self.catalog.read().unwrap();
+            let dev = cat
+                .get_device(device_path)
+                .ok_or_else(|| RexError::SchemaMismatch(format!("Device '{device_path}' not registered")))?;
+            let tpl = cat
+                .get_template(dev.template_id)
+                .ok_or_else(|| RexError::SchemaMismatch("Template missing".into()))?;
+            if tpl.column_by_id(col_id).is_none() {
+                return Err(RexError::SchemaMismatch(format!(
+                    "Column {col_id} not in template"
+                )));
+            }
+            return Ok(Vec::new());
+        }
+        Ok(self
+            .compute_exact_rollup_map_ms(device_path, col_id, step_ms, start_ts, end_ts)?
+            .into_values()
+            .collect())
+    }
+
     fn compute_exact_rollup_map(
         &self,
         device_path: &str,
@@ -1740,9 +1828,22 @@ impl RexEngine {
         start_ts: Timestamp,
         end_ts: Timestamp,
     ) -> Result<BTreeMap<Timestamp, RollupBucket>> {
+        self.compute_exact_rollup_map_ms(device_path, col_id, granularity.as_ms(), start_ts, end_ts)
+    }
+
+    fn compute_exact_rollup_map_ms(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        step_ms: i64,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+    ) -> Result<BTreeMap<Timestamp, RollupBucket>> {
         let (ts_vec, col_data) = self.query_range(device_path, col_id, start_ts, end_ts)?;
-        let step = granularity.as_ms();
         let mut exact: BTreeMap<Timestamp, RollupBucket> = BTreeMap::new();
+        let mut bucket_reservations: Vec<MemoryReservation> = Vec::new();
+        let mut unreserved_buckets: usize = 0;
+
         for (i, ts) in ts_vec.into_iter().enumerate() {
             let val_opt = match &col_data {
                 ColumnData::Float64(v) => Some(v[i]),
@@ -1752,13 +1853,31 @@ impl RexEngine {
                 _ => None,
             };
             if let Some(val) = val_opt {
-                let bts = align_bucket(ts, step, self.core.config.tz_offset_ms);
-                exact
-                    .entry(bts)
-                    .and_modify(|cur| cur.update(ts, val))
-                    .or_insert_with(|| RollupBucket::new(bts, ts, val));
+                let bts = align_bucket(ts, step_ms, self.core.config.tz_offset_ms);
+                if let Some(cur) = exact.get_mut(&bts) {
+                    cur.update(ts, val);
+                } else {
+                    unreserved_buckets += 1;
+                    if unreserved_buckets >= 64 {
+                        let res = self.memory_pool.try_reserve(
+                            MemoryPoolKind::QueryExecution,
+                            unreserved_buckets * (RollupBucket::BYTE_SIZE + 32),
+                        )?;
+                        bucket_reservations.push(res);
+                        unreserved_buckets = 0;
+                    }
+                    exact.insert(bts, RollupBucket::new(bts, ts, val));
+                }
             }
         }
+        if unreserved_buckets > 0 {
+            let res = self.memory_pool.try_reserve(
+                MemoryPoolKind::QueryExecution,
+                unreserved_buckets * (RollupBucket::BYTE_SIZE + 32),
+            )?;
+            bucket_reservations.push(res);
+        }
+        drop(bucket_reservations);
         Ok(exact)
     }
 
@@ -1828,6 +1947,179 @@ impl RexEngine {
             }
         }
         Ok(report)
+    }
+
+    /// Performs a consistent, non-blocking online hot backup into `target_dir`:
+    /// 1. Validates `target_dir` (must not be empty, inside `data_dir`, or already non-empty).
+    /// 2. Flushes active MemTable data to `.rxf` + `MANIFEST`.
+    /// 3. Captures an atomic `(MANIFEST snapshot bytes, Arc<Version>)` under `#F0-1` lock order
+    ///    (`manifest -> current_version`), pinning all active `.rxf` `FileGuard`s, plus consistent
+    ///    in-memory/WAL snapshots of `schema.wal`, `tombstones.del`, and optional `auth.wal`.
+    /// 4. Releases all locks and stream-copies every pinned `.rxf` file + metadata with SHA-256
+    ///    checksumming, writes `backup_manifest.json` atomically, and drops the `Version` pin.
+    pub fn hot_backup(
+        &self,
+        target_dir: impl AsRef<Path>,
+        auth_wal_bytes: Option<&[u8]>,
+    ) -> Result<BackupReport> {
+        let started = Instant::now();
+        let target_dir = target_dir.as_ref();
+
+        if target_dir.as_os_str().is_empty() {
+            return Err(RexError::InvalidArgument("target_dir cannot be empty".into()));
+        }
+
+        // Reject target_dir equal to or nested inside data_dir
+        let norm_data = fs::canonicalize(&self.data_dir).unwrap_or_else(|_| self.data_dir.clone());
+        let norm_target = if target_dir.exists() {
+            fs::canonicalize(target_dir).unwrap_or_else(|_| target_dir.to_path_buf())
+        } else if let Some(parent) = target_dir.parent().filter(|p| !p.as_os_str().is_empty()) {
+            let p_canon = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+            match target_dir.file_name() {
+                Some(name) => p_canon.join(name),
+                None => target_dir.to_path_buf(),
+            }
+        } else {
+            target_dir.to_path_buf()
+        };
+        if norm_target == norm_data || norm_target.starts_with(&norm_data) {
+            return Err(RexError::InvalidArgument(
+                "target_dir cannot be equal to or inside data_dir".into(),
+            ));
+        }
+
+        let target_existed = target_dir.exists();
+        if target_existed {
+            if !target_dir.is_dir() {
+                return Err(RexError::InvalidArgument(format!(
+                    "target_dir exists and is not a directory: {}",
+                    target_dir.display()
+                )));
+            }
+            if fs::read_dir(target_dir)?.next().is_some() {
+                return Err(RexError::InvalidArgument(format!(
+                    "target_dir_not_empty: refusing to overwrite existing directory {}",
+                    target_dir.display()
+                )));
+            }
+        }
+
+        // Step 1: Flush pending MemTable rows so the snapshot includes writes up to this point.
+        self.flush()?;
+
+        // Step 2: Capture consistent (MANIFEST bytes, Arc<Version>) strictly obeying
+        // `#F0-1` lock order (`manifest -> current_version`) for ~microseconds.
+        let (manifest_bytes, ver) = {
+            let m = self.core.manifest.lock().unwrap();
+            let v = Arc::clone(&*self.core.current_version.read().unwrap());
+            (m.encode_snapshot_bytes(), v)
+        };
+
+        // Capture schema.wal & tombstones.del snapshots cleanly without blocking data reads.
+        let schema_bytes = {
+            let _cat_guard = self.catalog.read().unwrap();
+            let schema_path = self.data_dir.join("schema.wal");
+            if schema_path.exists() {
+                fs::read(&schema_path)?
+            } else {
+                Vec::new()
+            }
+        };
+        let tombstones_bytes = {
+            let tombs = self.tombstones.lock().unwrap();
+            tombs.encode_snapshot_bytes()
+        };
+        let auth_bytes = auth_wal_bytes.unwrap_or(&[]);
+
+        // Step 3: Copy all pinned files outside ALL storage locks so concurrent reads/writes/
+        // compactions proceed unblocked while `ver` pins every `FileGuard`.
+        let copy_res: Result<(usize, u64)> = (|| {
+            fs::create_dir_all(target_dir.join("data"))?;
+            fs::create_dir_all(target_dir.join("wal"))?;
+
+            let mut entries: Vec<BackupFileEntry> = Vec::with_capacity(4 + ver.files.len());
+            let mut total_bytes = 0u64;
+
+            for (name, bytes) in [
+                ("MANIFEST", manifest_bytes.as_slice()),
+                ("schema.wal", schema_bytes.as_slice()),
+                ("tombstones.del", tombstones_bytes.as_slice()),
+                ("auth.wal", auth_bytes),
+            ] {
+                let dst = target_dir.join(name);
+                let (size, sha256) = write_bytes_with_sha256(&dst, bytes)?;
+                total_bytes = total_bytes.saturating_add(size);
+                entries.push(BackupFileEntry {
+                    path: name.to_string(),
+                    size,
+                    sha256,
+                });
+            }
+
+            for guard in ver.files.values() {
+                let rel_normalized = format!("data/{}", guard.meta.rel_path.replace('\\', "/"));
+                let mut dst = target_dir.to_path_buf();
+                for seg in rel_normalized.split('/') {
+                    dst.push(seg);
+                }
+                let (size, sha256) = copy_file_with_sha256(guard.full_path(), &dst)?;
+                total_bytes = total_bytes.saturating_add(size);
+                entries.push(BackupFileEntry {
+                    path: rel_normalized,
+                    size,
+                    sha256,
+                });
+            }
+
+            let files_copied = entries.len();
+            let manifest = BackupManifest {
+                version: BACKUP_MANIFEST_VERSION,
+                created_at_ms: current_unix_ms(),
+                file_count: files_copied,
+                total_bytes,
+                files: entries,
+            };
+            let manifest_json = manifest.to_json();
+            let tmp_path = target_dir.join(format!("{BACKUP_MANIFEST_FILENAME}.tmp"));
+            let final_path = target_dir.join(BACKUP_MANIFEST_FILENAME);
+            {
+                let mut f = fs::File::create(&tmp_path)?;
+                use std::io::Write as _;
+                f.write_all(manifest_json.as_bytes())?;
+                f.sync_all()?;
+            }
+            fs::rename(&tmp_path, &final_path)?;
+
+            Ok((files_copied, total_bytes))
+        })();
+
+        // Step 4: Release Version pin immediately after copy completes (or fails).
+        drop(ver);
+
+        match copy_res {
+            Ok((files_copied, total_bytes)) => Ok(BackupReport {
+                target_dir: target_dir.display().to_string(),
+                files_copied,
+                total_bytes,
+                duration_ms: started.elapsed().as_millis() as u64,
+            }),
+            Err(e) => {
+                // Avoid leaving half-written backup artifacts on failure.
+                if !target_existed {
+                    let _ = fs::remove_dir_all(target_dir);
+                } else if let Ok(rd) = fs::read_dir(target_dir) {
+                    for item in rd.flatten() {
+                        let p = item.path();
+                        if p.is_dir() {
+                            let _ = fs::remove_dir_all(p);
+                        } else {
+                            let _ = fs::remove_file(p);
+                        }
+                    }
+                }
+                Err(e)
+            }
+        }
     }
 }
 

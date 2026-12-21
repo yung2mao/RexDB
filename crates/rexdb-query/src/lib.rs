@@ -14,6 +14,75 @@ pub enum FillPolicy {
     Zero,
 }
 
+/// Time aggregation window for `GROUP BY TIME(<n><unit>)`.
+///
+/// Built-in rollup windows (`1m`, `5m`, `15m`, `1h`) route to the pre-aggregated `.rxf`
+/// `RollupRegion` + F1 dirty-bucket fast path; any other positive `<n><s|m|h|d>` window
+/// routes to exact `query_range` bucket aggregation protected by `QueryExecutionPool`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TimeWindow {
+    Rollup(RollupGranularity),
+    CustomMs(i64),
+}
+
+impl TimeWindow {
+    /// Parses `<n><unit>` where `<n>` is a positive integer and `<unit>` is one of
+    /// `s` (seconds), `m` (minutes), `h` (hours), `d` (days).
+    pub fn parse(raw: &str) -> Result<Self> {
+        let trimmed = raw.trim();
+        if trimmed.len() < 2 || !trimmed.is_ascii() {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid TIME window '{raw}': expected <n><s|m|h|d> with n > 0"
+            )));
+        }
+        let unit = trimmed.as_bytes()[trimmed.len() - 1].to_ascii_lowercase();
+        let unit_ms: i64 = match unit {
+            b's' => 1_000,
+            b'm' => 60_000,
+            b'h' => 3_600_000,
+            b'd' => 86_400_000,
+            _ => {
+                return Err(RexError::InvalidArgument(format!(
+                    "Unsupported TIME window unit in '{raw}': expected s, m, h, or d"
+                )));
+            }
+        };
+        let num_str = &trimmed[..trimmed.len() - 1];
+        if num_str.starts_with('+') || num_str.trim() != num_str {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid TIME window '{raw}': expected positive integer before unit"
+            )));
+        }
+        let n = num_str.parse::<i64>().map_err(|_| {
+            RexError::InvalidArgument(format!(
+                "Invalid TIME window '{raw}': expected positive integer before unit"
+            ))
+        })?;
+        if n <= 0 {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid TIME window '{raw}': duration must be > 0"
+            )));
+        }
+        let total_ms = n.checked_mul(unit_ms).ok_or_else(|| {
+            RexError::InvalidArgument(format!("TIME window '{raw}' overflows i64 milliseconds"))
+        })?;
+        Ok(match total_ms {
+            60_000 => Self::Rollup(RollupGranularity::OneMin),
+            300_000 => Self::Rollup(RollupGranularity::FiveMin),
+            900_000 => Self::Rollup(RollupGranularity::FifteenMin),
+            3_600_000 => Self::Rollup(RollupGranularity::OneHour),
+            ms => Self::CustomMs(ms),
+        })
+    }
+
+    pub fn as_ms(self) -> i64 {
+        match self {
+            Self::Rollup(g) => g.as_ms(),
+            Self::CustomMs(ms) => ms,
+        }
+    }
+}
+
 /// Aligned rollup point returned by energy curve queries.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CurvePoint {
@@ -104,12 +173,44 @@ impl<'a> QueryEngine<'a> {
         end_ts: Timestamp,
         fill: FillPolicy,
     ) -> Result<Vec<CurvePoint>> {
-        let buckets = self
-            .engine
-            .query_rollup(device_path, col_id, granularity, start_ts, end_ts)?;
+        self.query_energy_curve_window(
+            device_path,
+            col_id,
+            TimeWindow::Rollup(granularity),
+            start_ts,
+            end_ts,
+            fill,
+        )
+    }
+
+    /// Aligned energy curve supporting both built-in pre-aggregated rollup granularities
+    /// (`1m / 5m / 15m / 1h`, zero-regression fast path) and arbitrary custom windows
+    /// (`10s`, `30s`, `2m`, `6h`, `1d`, etc.) via `query_range` protected by `QueryExecutionPool`.
+    pub fn query_energy_curve_window(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        window: TimeWindow,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+        fill: FillPolicy,
+    ) -> Result<Vec<CurvePoint>> {
+        if fill != FillPolicy::None && (start_ts == i64::MIN || end_ts == i64::MAX) {
+            return Err(RexError::InvalidArgument(
+                "FILL policy requires bounded WHERE time >= T1 AND time <= T2".into(),
+            ));
+        }
+        let buckets = match window {
+            TimeWindow::Rollup(granularity) => self
+                .engine
+                .query_rollup(device_path, col_id, granularity, start_ts, end_ts)?,
+            TimeWindow::CustomMs(step_ms) => self
+                .engine
+                .query_rollup_custom(device_path, col_id, step_ms, start_ts, end_ts)?,
+        };
         Ok(apply_fill_policy(
             &buckets,
-            granularity,
+            window.as_ms(),
             start_ts,
             end_ts,
             self.engine.tz_offset_ms(),
@@ -131,9 +232,35 @@ impl<'a> QueryEngine<'a> {
         end_ts: Timestamp,
         rollover_modulus: Option<f64>,
     ) -> Result<Vec<CounterDeltaPoint>> {
-        let buckets = self
-            .engine
-            .query_rollup(device_path, col_id, granularity, start_ts, end_ts)?;
+        self.query_counter_delta_window(
+            device_path,
+            col_id,
+            TimeWindow::Rollup(granularity),
+            start_ts,
+            end_ts,
+            rollover_modulus,
+        )
+    }
+
+    /// Cumulative meter delta (`COUNTER_DELTA`) supporting both built-in rollup granularities
+    /// and arbitrary custom `TimeWindow` durations.
+    pub fn query_counter_delta_window(
+        &self,
+        device_path: &str,
+        col_id: ColumnId,
+        window: TimeWindow,
+        start_ts: Timestamp,
+        end_ts: Timestamp,
+        rollover_modulus: Option<f64>,
+    ) -> Result<Vec<CounterDeltaPoint>> {
+        let buckets = match window {
+            TimeWindow::Rollup(granularity) => self
+                .engine
+                .query_rollup(device_path, col_id, granularity, start_ts, end_ts)?,
+            TimeWindow::CustomMs(step_ms) => self
+                .engine
+                .query_rollup_custom(device_path, col_id, step_ms, start_ts, end_ts)?,
+        };
         let mut out = Vec::with_capacity(buckets.len());
         let mut prev_last: Option<f64> = None;
 
@@ -220,9 +347,9 @@ impl<'a> QueryEngine<'a> {
     }
 
     /// Lightweight IIoT / energy SQL executor supporting:
-    /// - `SELECT LAST(col) FROM device`
-    /// - `SELECT AVG(col) FROM device WHERE time >= T1 AND time <= T2 GROUP BY TIME(15m) [FILL(LINEAR|PREVIOUS|ZERO|NONE)]`
-    /// - `SELECT COUNTER_DELTA(col) FROM device WHERE time >= T1 AND time <= T2 GROUP BY TIME(15m)`
+    /// - `SELECT LAST(col) FROM device [WHERE ...]`
+    /// - `SELECT AVG(col) FROM device WHERE time >= T1 AND time <= T2 GROUP BY TIME(<n><s|m|h|d>) [FILL(LINEAR|PREVIOUS|ZERO|NONE)]`
+    /// - `SELECT COUNTER_DELTA(col) FROM device WHERE time >= T1 AND time <= T2 GROUP BY TIME(<n><s|m|h|d>)`
     /// - `SELECT INTEGRAL(col) FROM device WHERE time >= T1 AND time <= T2`
     /// - `DELETE FROM device WHERE time >= T1 AND time <= T2`
     pub fn execute_sql(&self, sql: &str) -> Result<QueryResult> {
@@ -233,9 +360,15 @@ impl<'a> QueryEngine<'a> {
             let rest = &cleaned[12..];
             let (device, where_clause) = split_keyword_ci(rest, " WHERE ")
                 .ok_or_else(|| RexError::InvalidArgument("DELETE requires WHERE clause".into()))?;
-            let (start_ts, end_ts) = parse_time_range(where_clause)?;
+            let parsed = parse_where_clause(where_clause)?;
+            if parsed.empty_time_range {
+                return Err(RexError::InvalidArgument(
+                    "WHERE start_ts must be <= end_ts".into(),
+                ));
+            }
+            let target_dev = resolve_target_device(device.trim(), &parsed.tag_filters)?;
             self.engine
-                .delete_range(device.trim(), None, start_ts, end_ts)?;
+                .delete_range(&target_dev, None, parsed.start_ts, parsed.end_ts)?;
             return Ok(QueryResult::Deleted);
         }
 
@@ -251,22 +384,57 @@ impl<'a> QueryEngine<'a> {
         let (func_name, col_name) = parse_agg_expr(proj_raw.trim())?;
         let (device_part, after_where_opt) = match split_keyword_ci(from_rest, " WHERE ") {
             Some((d, w)) => (d.trim(), Some(w)),
-            None => (from_rest.trim(), None),
+            None => {
+                let trimmed = from_rest.trim_end();
+                if trimmed.len() >= 6
+                    && trimmed.as_bytes()[trimmed.len() - 6..].eq_ignore_ascii_case(b" WHERE")
+                {
+                    return Err(RexError::InvalidArgument("Empty WHERE clause".into()));
+                }
+                (trimmed.trim(), None)
+            }
         };
-        let col_id = self.engine.resolve_column_id(device_part, &col_name)?;
 
         match func_name.as_str() {
-            "LAST" => {
-                let res = self.engine.query_last(device_part, col_id)?;
-                Ok(QueryResult::Last(res))
-            }
+            "LAST" => match after_where_opt {
+                None => {
+                    let col_id = self.engine.resolve_column_id(device_part, &col_name)?;
+                    let res = self.engine.query_last(device_part, col_id)?;
+                    Ok(QueryResult::Last(res))
+                }
+                Some(where_str) => {
+                    let parsed = parse_where_clause(where_str)?;
+                    let target_dev = resolve_target_device(device_part, &parsed.tag_filters)?;
+                    let col_id = self.engine.resolve_column_id(&target_dev, &col_name)?;
+                    if !parsed.has_time_filter {
+                        // O(1) fast path preserved when WHERE has no time bounds
+                        let res = self.engine.query_last(&target_dev, col_id)?;
+                        Ok(QueryResult::Last(res))
+                    } else if parsed.empty_time_range {
+                        Ok(QueryResult::Last(None))
+                    } else {
+                        let res = self.engine.query_last_in_range(
+                            &target_dev,
+                            col_id,
+                            parsed.start_ts,
+                            parsed.end_ts,
+                        )?;
+                        Ok(QueryResult::Last(res))
+                    }
+                }
+            },
             "INTEGRAL" => {
                 let where_str = after_where_opt.ok_or_else(|| {
                     RexError::InvalidArgument("INTEGRAL requires WHERE time range".into())
                 })?;
-                let (start_ts, end_ts) = parse_time_range(where_str)?;
+                let parsed = parse_where_clause(where_str)?;
+                let target_dev = resolve_target_device(device_part, &parsed.tag_filters)?;
+                let col_id = self.engine.resolve_column_id(&target_dev, &col_name)?;
+                if parsed.empty_time_range {
+                    return Ok(QueryResult::Integral(0.0));
+                }
                 let kwh = self
-                    .query_integral(device_part, col_id, start_ts, end_ts)?;
+                    .query_integral(&target_dev, col_id, parsed.start_ts, parsed.end_ts)?;
                 Ok(QueryResult::Integral(kwh))
             }
             "COUNTER_DELTA" => {
@@ -277,14 +445,19 @@ impl<'a> QueryEngine<'a> {
                     .ok_or_else(|| {
                         RexError::InvalidArgument("COUNTER_DELTA requires GROUP BY TIME(...)".into())
                     })?;
-                let (start_ts, end_ts) = parse_time_range(time_part)?;
-                let (gran, _) = parse_group_by_and_fill(group_part)?;
-                let deltas = self.query_counter_delta(
-                    device_part,
+                let parsed = parse_where_clause(time_part)?;
+                let target_dev = resolve_target_device(device_part, &parsed.tag_filters)?;
+                let col_id = self.engine.resolve_column_id(&target_dev, &col_name)?;
+                let (window, _) = parse_group_by_and_fill(group_part)?;
+                if parsed.empty_time_range {
+                    return Ok(QueryResult::CounterDeltas(Vec::new()));
+                }
+                let deltas = self.query_counter_delta_window(
+                    &target_dev,
                     col_id,
-                    gran,
-                    start_ts,
-                    end_ts,
+                    window,
+                    parsed.start_ts,
+                    parsed.end_ts,
                     None,
                 )?;
                 Ok(QueryResult::CounterDeltas(deltas))
@@ -297,14 +470,19 @@ impl<'a> QueryEngine<'a> {
                     .ok_or_else(|| {
                         RexError::InvalidArgument("Rollup SELECT requires GROUP BY TIME(...)".into())
                     })?;
-                let (start_ts, end_ts) = parse_time_range(time_part)?;
-                let (gran, fill) = parse_group_by_and_fill(group_part)?;
-                let curve = self.query_energy_curve(
-                    device_part,
+                let parsed = parse_where_clause(time_part)?;
+                let target_dev = resolve_target_device(device_part, &parsed.tag_filters)?;
+                let col_id = self.engine.resolve_column_id(&target_dev, &col_name)?;
+                let (window, fill) = parse_group_by_and_fill(group_part)?;
+                if parsed.empty_time_range {
+                    return Ok(QueryResult::Curve(Vec::new()));
+                }
+                let curve = self.query_energy_curve_window(
+                    &target_dev,
                     col_id,
-                    gran,
-                    start_ts,
-                    end_ts,
+                    window,
+                    parsed.start_ts,
+                    parsed.end_ts,
                     fill,
                 )?;
                 Ok(QueryResult::Curve(curve))
@@ -318,7 +496,7 @@ impl<'a> QueryEngine<'a> {
 
 fn apply_fill_policy(
     buckets: &[RollupBucket],
-    granularity: RollupGranularity,
+    step: i64,
     start_ts: Timestamp,
     end_ts: Timestamp,
     tz_offset_ms: i64,
@@ -328,7 +506,6 @@ fn apply_fill_policy(
         return buckets.iter().map(CurvePoint::from_bucket).collect();
     }
 
-    let step = granularity.as_ms();
     let first_b = align_bucket(start_ts, step, tz_offset_ms);
     let last_b = align_bucket(end_ts, step, tz_offset_ms);
     if first_b > last_b {
@@ -343,7 +520,10 @@ fn apply_fill_policy(
     while cur <= last_b {
         let pt = map.get(&cur).map(|b| CurvePoint::from_bucket(b));
         grid.push((cur, pt));
-        cur = cur.saturating_add(step);
+        match cur.checked_add(step) {
+            Some(next) if next > cur => cur = next,
+            _ => break,
+        }
     }
 
     match fill {
@@ -426,45 +606,256 @@ fn parse_agg_expr(expr: &str) -> Result<(String, String)> {
     Ok((func, col))
 }
 
-fn parse_time_range(where_clause: &str) -> Result<(Timestamp, Timestamp)> {
-    let mut start_ts = i64::MIN;
-    let mut end_ts = i64::MAX;
-    let upper = where_clause.to_ascii_uppercase();
-    let parts: Vec<&str> = upper.split(" AND ").collect();
-    for p in parts {
-        let p = p.trim();
-        if let Some(val) = p.strip_prefix("TIME >=") {
-            start_ts = val.trim().parse::<i64>().map_err(|_| {
-                RexError::InvalidArgument(format!("Invalid start timestamp: {val}"))
-            })?;
-        } else if let Some(val) = p.strip_prefix("TIME <=") {
-            end_ts = val.trim().parse::<i64>().map_err(|_| {
-                RexError::InvalidArgument(format!("Invalid end timestamp: {val}"))
-            })?;
-        } else if let Some(val) = p.strip_prefix("TIME >") {
-            let v = val.trim().parse::<i64>().map_err(|_| {
-                RexError::InvalidArgument(format!("Invalid start timestamp: {val}"))
-            })?;
-            start_ts = v.saturating_add(1);
-        } else if let Some(val) = p.strip_prefix("TIME <") {
-            let v = val.trim().parse::<i64>().map_err(|_| {
-                RexError::InvalidArgument(format!("Invalid end timestamp: {val}"))
-            })?;
-            end_ts = v.saturating_sub(1);
-        }
-    }
-    if start_ts > end_ts {
-        return Err(RexError::InvalidArgument(
-            "WHERE start_ts must be <= end_ts".into(),
-        ));
-    }
-    Ok((start_ts, end_ts))
+#[derive(Debug, Clone)]
+struct ParsedWhere {
+    has_time_filter: bool,
+    start_ts: Timestamp,
+    end_ts: Timestamp,
+    empty_time_range: bool,
+    tag_filters: Vec<(String, String)>,
 }
 
-fn parse_group_by_and_fill(clause: &str) -> Result<(RollupGranularity, FillPolicy)> {
+fn resolve_target_device(device_part: &str, tag_filters: &[(String, String)]) -> Result<String> {
+    if tag_filters.is_empty() {
+        return Ok(device_part.to_string());
+    }
+    if device_part.starts_with("tbl::") {
+        return Err(RexError::InvalidArgument(format!(
+            "Cannot combine canonical table path '{device_part}' with tag WHERE predicates"
+        )));
+    }
+    let mut out = format!("tbl::{device_part}");
+    for (k, v) in tag_filters {
+        out.push('/');
+        out.push_str(k);
+        out.push('=');
+        out.push_str(v);
+    }
+    Ok(out)
+}
+
+/// Splits a WHERE clause on case-insensitive whitespace-delimited `AND` outside quotes.
+fn split_where_and(input: &str) -> Result<Vec<&str>> {
+    let bytes = input.as_bytes();
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut quote: Option<u8> = None;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == b'\\' && i + 1 < bytes.len() {
+                i += 2;
+                continue;
+            }
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if b == b'\'' || b == b'"' {
+            quote = Some(b);
+            i += 1;
+            continue;
+        }
+        if b.is_ascii_whitespace() {
+            let ws_start = i;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i + 3 <= bytes.len()
+                && bytes[i..i + 3].eq_ignore_ascii_case(b"AND")
+                && (i + 3 == bytes.len() || bytes[i + 3].is_ascii_whitespace())
+            {
+                parts.push(&input[start..ws_start]);
+                i += 3;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                start = i;
+                continue;
+            }
+            continue;
+        }
+        i += 1;
+    }
+
+    if quote.is_some() {
+        return Err(RexError::InvalidArgument(format!(
+            "Unterminated quote in WHERE clause: {input}"
+        )));
+    }
+    parts.push(&input[start..]);
+    Ok(parts)
+}
+
+fn parse_where_clause(where_clause: &str) -> Result<ParsedWhere> {
+    let trimmed = where_clause.trim();
+    if trimmed.is_empty() {
+        return Err(RexError::InvalidArgument("Empty WHERE clause".into()));
+    }
+    // Reject leading bare "AND ..." (e.g. "WHERE AND time >= 1")
+    if trimmed.len() >= 3
+        && trimmed.as_bytes()[..3].eq_ignore_ascii_case(b"AND")
+        && (trimmed.len() == 3 || trimmed.as_bytes()[3].is_ascii_whitespace())
+    {
+        return Err(RexError::InvalidArgument(format!(
+            "Unexpected leading AND in WHERE clause: {where_clause}"
+        )));
+    }
+
+    let parts = split_where_and(trimmed)?;
+    let mut has_time_filter = false;
+    let mut start_ts = i64::MIN;
+    let mut end_ts = i64::MAX;
+    let mut empty_time_range = false;
+    let mut tag_filters = Vec::new();
+
+    for raw_part in parts {
+        let p = raw_part.trim();
+        if p.is_empty() {
+            return Err(RexError::InvalidArgument(format!(
+                "Empty predicate in WHERE clause: {where_clause}"
+            )));
+        }
+
+        let is_time_lhs = p.len() >= 4
+            && p.as_bytes()[..4].eq_ignore_ascii_case(b"TIME")
+            && (p.len() == 4
+                || matches!(
+                    p.as_bytes()[4],
+                    b' ' | b'\t' | b'\r' | b'\n' | b'>' | b'<' | b'=' | b'!'
+                ));
+
+        if is_time_lhs {
+            let after_time = p[4..].trim_start();
+            let (op, rhs_raw) = if let Some(rest) = after_time.strip_prefix(">=") {
+                (">=", rest)
+            } else if let Some(rest) = after_time.strip_prefix("<=") {
+                ("<=", rest)
+            } else if after_time.starts_with("==")
+                || after_time.starts_with("!=")
+                || after_time.starts_with("<>")
+            {
+                return Err(RexError::InvalidArgument(format!(
+                    "Unsupported time operator in WHERE predicate: {p}"
+                )));
+            } else if let Some(rest) = after_time.strip_prefix('>') {
+                (">", rest)
+            } else if let Some(rest) = after_time.strip_prefix('<') {
+                ("<", rest)
+            } else if let Some(rest) = after_time.strip_prefix('=') {
+                ("=", rest)
+            } else {
+                return Err(RexError::InvalidArgument(format!(
+                    "Invalid time predicate in WHERE clause: {p}"
+                )));
+            };
+
+            let val_str = rhs_raw.trim();
+            let v = val_str.parse::<i64>().map_err(|_| {
+                RexError::InvalidArgument(format!(
+                    "Invalid timestamp '{val_str}' in WHERE predicate: {p}"
+                ))
+            })?;
+            has_time_filter = true;
+            match op {
+                ">=" => start_ts = start_ts.max(v),
+                "<=" => end_ts = end_ts.min(v),
+                ">" => {
+                    if v == i64::MAX {
+                        empty_time_range = true;
+                    } else {
+                        start_ts = start_ts.max(v + 1);
+                    }
+                }
+                "<" => {
+                    if v == i64::MIN {
+                        empty_time_range = true;
+                    } else {
+                        end_ts = end_ts.min(v - 1);
+                    }
+                }
+                "=" => {
+                    start_ts = start_ts.max(v);
+                    end_ts = end_ts.min(v);
+                }
+                _ => unreachable!(),
+            }
+            continue;
+        }
+
+        // Tag equality predicate: `<tag_key> = '<val>'` or `<tag_key> = "<val>"`
+        let Some(eq_idx) = p.find('=') else {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid WHERE predicate: {p}"
+            )));
+        };
+        if eq_idx == 0
+            || p.as_bytes().get(eq_idx.saturating_sub(1)) == Some(&b'!')
+            || p.as_bytes().get(eq_idx.saturating_sub(1)) == Some(&b'<')
+            || p.as_bytes().get(eq_idx.saturating_sub(1)) == Some(&b'>')
+            || p.as_bytes().get(eq_idx + 1) == Some(&b'=')
+        {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid WHERE predicate: {p}"
+            )));
+        }
+        let key = p[..eq_idx].trim();
+        let val_raw = p[eq_idx + 1..].trim();
+        if key.is_empty() || key.bytes().any(|b| b.is_ascii_whitespace()) {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid column/tag name in WHERE predicate: {p}"
+            )));
+        }
+        let quote_char = match val_raw.as_bytes().first().copied() {
+            Some(b'\'') => '\'',
+            Some(b'"') => '"',
+            _ => {
+                return Err(RexError::InvalidArgument(format!(
+                    "Tag filter value must be quoted in WHERE predicate: {p}"
+                )));
+            }
+        };
+        if val_raw.len() < 3 || !val_raw.ends_with(quote_char) {
+            return Err(RexError::InvalidArgument(format!(
+                "Invalid quoted tag value in WHERE predicate: {p}"
+            )));
+        }
+        let inner = &val_raw[1..val_raw.len() - 1];
+        if inner.contains(quote_char) {
+            return Err(RexError::InvalidArgument(format!(
+                "Unexpected trailing syntax in WHERE predicate: {p}"
+            )));
+        }
+        tag_filters.push((key.to_string(), inner.to_string()));
+    }
+
+    if start_ts > end_ts {
+        empty_time_range = true;
+    }
+
+    Ok(ParsedWhere {
+        has_time_filter,
+        start_ts,
+        end_ts,
+        empty_time_range,
+        tag_filters,
+    })
+}
+
+fn parse_group_by_and_fill(clause: &str) -> Result<(TimeWindow, FillPolicy)> {
     let (group_part, fill) = match split_keyword_ci(clause, " FILL(") {
         Some((g, f)) => {
-            let f_val = f.trim().trim_end_matches(')').trim().to_ascii_uppercase();
+            let trimmed_f = f.trim();
+            if !trimmed_f.ends_with(')') {
+                return Err(RexError::InvalidArgument(format!(
+                    "Malformed FILL clause: FILL({f}"
+                )));
+            }
+            let f_val = trimmed_f[..trimmed_f.len() - 1].trim().to_ascii_uppercase();
             let policy = match f_val.as_str() {
                 "NONE" => FillPolicy::None,
                 "PREVIOUS" => FillPolicy::Previous,
@@ -487,18 +878,8 @@ fn parse_group_by_and_fill(clause: &str) -> Result<(RollupGranularity, FillPolic
             "GROUP BY expects TIME(...), got: {group_part}"
         )));
     }
-    let gran = match arg.to_ascii_lowercase().as_str() {
-        "1m" => RollupGranularity::OneMin,
-        "5m" => RollupGranularity::FiveMin,
-        "15m" => RollupGranularity::FifteenMin,
-        "1h" => RollupGranularity::OneHour,
-        other => {
-            return Err(RexError::InvalidArgument(format!(
-                "Unsupported TIME granularity: {other}"
-            )))
-        }
-    };
-    Ok((gran, fill))
+    let window = TimeWindow::parse(&arg)?;
+    Ok((window, fill))
 }
 
 #[cfg(test)]
@@ -814,6 +1195,301 @@ mod tests {
             last_after_del,
             QueryResult::Last(Some((base + 1_000, 40.0)))
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_a1_1_last_with_where_filtering_and_dedup() {
+        let dir = std::env::temp_dir().join("rexdb_a1_1_last_where");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let tpl = engine.register_template("pv", energy_cols()).unwrap();
+        engine.register_device(1, tpl, "root.a1.inv01").unwrap();
+
+        // Also register table model to verify `FROM m WHERE device = 'd1' AND time <= ...`
+        engine
+            .register_table("m", vec!["device".into()], vec![ColumnSchema::new(0, "v", DataType::Float64)])
+            .unwrap();
+        let td = engine
+            .register_table_device("m", &[("device", "d1")])
+            .unwrap();
+
+        // Batch 1 (flushed to .rxf): (1000, 10.0), (2000, 20.0), (3000, 30.0)
+        engine
+            .write_batch(
+                "root.a1.inv01",
+                vec![1000, 2000, 3000],
+                vec![
+                    (0, ColumnData::Float64(vec![10.0, 20.0, 30.0])),
+                    (1, ColumnData::Float64(vec![1.0, 2.0, 3.0])),
+                ],
+            )
+            .unwrap();
+        engine
+            .write_batch(
+                &td.path,
+                vec![1000, 2000, 3000],
+                vec![(0, ColumnData::Float64(vec![10.0, 20.0, 30.0]))],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+
+        // Duplicate timestamp overwrite in memtable: t=2000 updated from 20.0 -> 25.0
+        engine
+            .write_batch(
+                "root.a1.inv01",
+                vec![2000],
+                vec![
+                    (0, ColumnData::Float64(vec![25.0])),
+                    (1, ColumnData::Float64(vec![2.5])),
+                ],
+            )
+            .unwrap();
+
+        let qe = QueryEngine::new(&engine);
+
+        // No WHERE -> fast path returns global last (3000, 30.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01").unwrap(),
+            QueryResult::Last(Some((3000, 30.0)))
+        );
+        // Single-sided <= 2000 -> deduplicated latest value (2000, 25.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time <= 2000").unwrap(),
+            QueryResult::Last(Some((2000, 25.0)))
+        );
+        // Single-sided < 2000 -> (1000, 10.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time < 2000").unwrap(),
+            QueryResult::Last(Some((1000, 10.0)))
+        );
+        // Single-sided >= 2000 -> (3000, 30.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time >= 2000").unwrap(),
+            QueryResult::Last(Some((3000, 30.0)))
+        );
+        // Single-sided > 2000 -> (3000, 30.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time > 2000").unwrap(),
+            QueryResult::Last(Some((3000, 30.0)))
+        );
+        // Double-sided >= 1000 AND < 3000 -> (2000, 25.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time >= 1000 AND time < 3000").unwrap(),
+            QueryResult::Last(Some((2000, 25.0)))
+        );
+        // Equality time = 2000 (no spaces around =) -> (2000, 25.0)
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time=2000").unwrap(),
+            QueryResult::Last(Some((2000, 25.0)))
+        );
+        // Empty range (>= 4000, < 1000, = 1500, > 2000 AND < 2001) -> None (never padded with 0)
+        for empty_sql in [
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time >= 4000",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time < 1000",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time = 1500",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time > 2000 AND time < 2001",
+        ] {
+            assert_eq!(
+                qe.execute_sql(empty_sql).unwrap(),
+                QueryResult::Last(None),
+                "sql={empty_sql}"
+            );
+        }
+
+        // Table-model spec example: `FROM m WHERE device = 'd1' [AND time ...]`
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(v) FROM m WHERE device = 'd1'").unwrap(),
+            QueryResult::Last(Some((3000, 30.0)))
+        );
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(v) FROM m WHERE device = 'd1' AND time <= 2000").unwrap(),
+            QueryResult::Last(Some((2000, 20.0)))
+        );
+        assert_eq!(
+            qe.execute_sql("SELECT LAST(v) FROM m WHERE device = 'd1' AND time >= 4000").unwrap(),
+            QueryResult::Last(None)
+        );
+
+        // Invalid syntax / timestamps must return Err (InvalidArgument -> HTTP 400)
+        for bad_sql in [
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE   ",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time >= abc",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time == 2000",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time != 2000",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time >= 1000 OR time <= 2000",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE AND time >= 1000",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE time >= 1000 AND",
+            "SELECT LAST(power_kw) FROM root.a1.inv01 WHERE bogus_predicate",
+        ] {
+            assert!(
+                matches!(qe.execute_sql(bad_sql), Err(RexError::InvalidArgument(_))),
+                "expected InvalidArgument for: {bad_sql}"
+            );
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_a1_2_custom_group_by_time_windows() {
+        // 1. Parser coverage: built-in fast path vs custom windows vs invalid windows
+        assert_eq!(TimeWindow::parse("1m").unwrap(), TimeWindow::Rollup(RollupGranularity::OneMin));
+        assert_eq!(TimeWindow::parse("60s").unwrap(), TimeWindow::Rollup(RollupGranularity::OneMin));
+        assert_eq!(TimeWindow::parse("5m").unwrap(), TimeWindow::Rollup(RollupGranularity::FiveMin));
+        assert_eq!(TimeWindow::parse("15m").unwrap(), TimeWindow::Rollup(RollupGranularity::FifteenMin));
+        assert_eq!(TimeWindow::parse("1h").unwrap(), TimeWindow::Rollup(RollupGranularity::OneHour));
+        assert_eq!(TimeWindow::parse("60m").unwrap(), TimeWindow::Rollup(RollupGranularity::OneHour));
+
+        assert_eq!(TimeWindow::parse("10s").unwrap(), TimeWindow::CustomMs(10_000));
+        assert_eq!(TimeWindow::parse("30s").unwrap(), TimeWindow::CustomMs(30_000));
+        assert_eq!(TimeWindow::parse("2m").unwrap(), TimeWindow::CustomMs(120_000));
+        assert_eq!(TimeWindow::parse("10m").unwrap(), TimeWindow::CustomMs(600_000));
+        assert_eq!(TimeWindow::parse("6h").unwrap(), TimeWindow::CustomMs(6 * 3_600_000));
+        assert_eq!(TimeWindow::parse("1d").unwrap(), TimeWindow::CustomMs(86_400_000));
+
+        for bad in ["", "0s", "0m", "-10s", "-1h", "10x", "10ms", "1.5m", "s", "+5m", "abc", "9999999999999999d"] {
+            assert!(TimeWindow::parse(bad).is_err(), "expected error for window '{bad}'");
+        }
+
+        // 2. End-to-end exact bucket computation for 10s, 30s, 2m, 10m, 6h, 1d + empty bucket omission
+        let dir = std::env::temp_dir().join("rexdb_a1_2_custom_windows");
+        let _ = fs::remove_dir_all(&dir);
+
+        let engine = RexEngine::open(&dir, EngineConfig::default()).unwrap();
+        let tpl = engine.register_template("pv", energy_cols()).unwrap();
+        engine.register_device(1, tpl, "root.a1.cw01").unwrap();
+
+        // 2025-12-16 00:00:00+08:00 (exact day & 6h & 10m & 2m & 30s & 10s boundary)
+        let day0: i64 = 1_765_814_400_000;
+        let ts = vec![
+            day0 + 1_000,               // 10s bucket 0: 10.0
+            day0 + 5_000,               // 10s bucket 0: 30.0 -> count=2, sum=40, min=10, max=30, avg=20, first=10, last=30
+            day0 + 25_000,              // 10s bucket 2 (bucket 1 is empty!): 50.0
+            day0 + 130_000,             // 2m bucket 1 (120s..240s): 70.0
+            day0 + 6 * 3_600_000 + 500, // 6h bucket 1: 90.0
+            day0 + 86_400_000 + 500,    // next day (1d bucket 1): 110.0
+        ];
+        let vals = vec![10.0, 30.0, 50.0, 70.0, 90.0, 110.0];
+        engine
+            .write_batch(
+                "root.a1.cw01",
+                ts.clone(),
+                vec![
+                    (0, ColumnData::Float64(vals)),
+                    (1, ColumnData::Float64(vec![1.0; 6])),
+                ],
+            )
+            .unwrap();
+        engine.flush().unwrap();
+
+        let qe = QueryEngine::new(&engine);
+
+        // 10s window over first 30s: bucket 0 (count=2) and bucket 2 (count=1); bucket 1 omitted!
+        let res_10s = qe
+            .execute_sql(&format!(
+                "SELECT AVG(power_kw) FROM root.a1.cw01 WHERE time >= {day0} AND time <= {} GROUP BY TIME(10s)",
+                day0 + 29_999
+            ))
+            .unwrap();
+        match res_10s {
+            QueryResult::Curve(pts) => {
+                assert_eq!(pts.len(), 2, "empty 10s bucket must not be emitted: {pts:?}");
+                assert_eq!(pts[0].bucket_ts, day0);
+                assert_eq!(pts[0].count, 2);
+                assert!((pts[0].sum - 40.0).abs() < 1e-6);
+                assert!((pts[0].min - 10.0).abs() < 1e-6);
+                assert!((pts[0].max - 30.0).abs() < 1e-6);
+                assert!((pts[0].avg - 20.0).abs() < 1e-6);
+                assert!((pts[0].first - 10.0).abs() < 1e-6);
+                assert!((pts[0].last - 30.0).abs() < 1e-6);
+                assert_eq!(pts[0].first_ts, day0 + 1_000);
+                assert_eq!(pts[0].last_ts, day0 + 5_000);
+
+                assert_eq!(pts[1].bucket_ts, day0 + 20_000);
+                assert_eq!(pts[1].count, 1);
+                assert!((pts[1].avg - 50.0).abs() < 1e-6);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // 30s window over first 30s -> 1 bucket containing all 3 points (10, 30, 50)
+        let res_30s = qe
+            .execute_sql(&format!(
+                "SELECT SUM(power_kw) FROM root.a1.cw01 WHERE time >= {day0} AND time <= {} GROUP BY TIME(30s)",
+                day0 + 29_999
+            ))
+            .unwrap();
+        match res_30s {
+            QueryResult::Curve(pts) => {
+                assert_eq!(pts.len(), 1);
+                assert_eq!(pts[0].count, 3);
+                assert!((pts[0].sum - 90.0).abs() < 1e-6);
+                assert!((pts[0].avg - 30.0).abs() < 1e-6);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // 2m window over first 4 minutes -> 2 buckets: [0..120s) count=3, [120s..240s) count=1
+        let res_2m = qe
+            .execute_sql(&format!(
+                "SELECT AVG(power_kw) FROM root.a1.cw01 WHERE time >= {day0} AND time <= {} GROUP BY TIME(2m)",
+                day0 + 240_000
+            ))
+            .unwrap();
+        match res_2m {
+            QueryResult::Curve(pts) => {
+                assert_eq!(pts.len(), 2);
+                assert_eq!(pts[0].bucket_ts, day0);
+                assert_eq!(pts[0].count, 3);
+                assert_eq!(pts[1].bucket_ts, day0 + 120_000);
+                assert_eq!(pts[1].count, 1);
+                assert!((pts[1].avg - 70.0).abs() < 1e-6);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // 6h window over 12h -> 2 buckets: [0..6h) count=4, [6h..12h) count=1
+        let res_6h = qe
+            .execute_sql(&format!(
+                "SELECT MAX(power_kw) FROM root.a1.cw01 WHERE time >= {day0} AND time <= {} GROUP BY TIME(6h)",
+                day0 + 12 * 3_600_000
+            ))
+            .unwrap();
+        match res_6h {
+            QueryResult::Curve(pts) => {
+                assert_eq!(pts.len(), 2);
+                assert_eq!(pts[0].bucket_ts, day0);
+                assert_eq!(pts[0].count, 4);
+                assert!((pts[0].max - 70.0).abs() < 1e-6);
+                assert_eq!(pts[1].bucket_ts, day0 + 6 * 3_600_000);
+                assert_eq!(pts[1].count, 1);
+                assert!((pts[1].max - 90.0).abs() < 1e-6);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+
+        // 1d window over 2 days -> 2 buckets: day0 (count=5, sum=250) and day1 (count=1, sum=110)
+        let res_1d = qe
+            .execute_sql(&format!(
+                "SELECT COUNT(power_kw) FROM root.a1.cw01 WHERE time >= {day0} AND time <= {} GROUP BY TIME(1d)",
+                day0 + 2 * 86_400_000
+            ))
+            .unwrap();
+        match res_1d {
+            QueryResult::Curve(pts) => {
+                assert_eq!(pts.len(), 2);
+                assert_eq!(pts[0].bucket_ts, day0);
+                assert_eq!(pts[0].count, 5);
+                assert!((pts[0].sum - 250.0).abs() < 1e-6);
+                assert_eq!(pts[1].bucket_ts, day0 + 86_400_000);
+                assert_eq!(pts[1].count, 1);
+                assert!((pts[1].sum - 110.0).abs() < 1e-6);
+            }
+            other => panic!("unexpected {other:?}"),
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

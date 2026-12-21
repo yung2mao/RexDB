@@ -9,8 +9,9 @@ use std::time::Instant;
 
 use rexdb_common::TrackingAllocator;
 use rexdb_schema::{AclRule, AclScope, AuthStore, Privilege};
-use rexdb_server::cli::{self, CliCommand};
+use rexdb_server::cli::{self, CliCommand, UserAction};
 use rexdb_server::config::load_config_file;
+use rexdb_server::http::json_escape;
 use rexdb_server::{RexServer, ServerConfig};
 use rexdb_storage::{EngineConfig, RexEngine};
 
@@ -97,6 +98,24 @@ fn run_repair(data_dir: &Path) {
     }
 }
 
+fn run_restore(backup_dir: &Path, data_dir: &Path) {
+    match rexdb_storage::restore_backup(backup_dir, data_dir) {
+        Ok(rep) => {
+            println!(
+                r#"{{"status":"ok","backup_dir":"{}","data_dir":"{}","files_restored":{},"total_bytes":{}}}"#,
+                json_escape(&rep.backup_dir),
+                json_escape(&rep.data_dir),
+                rep.files_restored,
+                rep.total_bytes
+            );
+        }
+        Err(e) => {
+            eprintln!("Restore failed: {e}");
+            process::exit(1);
+        }
+    }
+}
+
 fn parse_privilege(s: &str) -> Result<Privilege, String> {
     match s.to_ascii_lowercase().as_str() {
         "read" => Ok(Privilege::Read),
@@ -133,7 +152,17 @@ fn parse_scope(s: &str) -> Result<AclScope, String> {
     ))
 }
 
-fn run_user_cli(data_dir: &Path, pos: &[String]) {
+fn run_user_cli(data_dir: &Path, action: &UserAction) {
+    // Reject empty password before touching the data directory (exit 2).
+    if let UserAction::ChangePassword { password, .. } | UserAction::CreateUser { password, .. } =
+        action
+    {
+        if password.is_empty() {
+            eprintln!("rexdb-server: password cannot be empty");
+            process::exit(2);
+        }
+    }
+
     let auth = match AuthStore::open(data_dir) {
         Ok(a) => a,
         Err(e) => {
@@ -142,37 +171,52 @@ fn run_user_cli(data_dir: &Path, pos: &[String]) {
         }
     };
 
-    let pos: Vec<&str> = pos.iter().map(|s| s.as_str()).collect();
-    let res: Result<String, String> = match pos.as_slice() {
-        ["create-user", user, pass] => {
+    let res: Result<String, String> = match action {
+        UserAction::CreateUser { username, password } => {
             // H6: refuse to overwrite an existing user (spec stderr + exit 1).
-            if auth.user_exists(user) {
-                eprintln!("user already exists: {user}");
+            if auth.user_exists(username) {
+                eprintln!("user already exists: {username}");
                 process::exit(1);
             }
-            auth.create_user(*user, pass)
-                .map(|_| format!(r#"{{"status":"ok","action":"create-user","user":"{user}"}}"#))
-                .map_err(|e| e.to_string())
-        }
-        ["create-role", role] => auth
-            .create_role(*role)
-            .map(|_| format!(r#"{{"status":"ok","action":"create-role","role":"{role}"}}"#))
-            .map_err(|e| e.to_string()),
-        ["grant-role", user, role] => {
-            // H6: a role for a missing user must fail loudly (spec stderr + exit 1).
-            if !auth.user_exists(user) {
-                eprintln!("user not found: {user}");
-                process::exit(1);
-            }
-            auth.grant_role(user, role)
+            auth.create_user(username.clone(), password)
                 .map(|_| {
                     format!(
-                        r#"{{"status":"ok","action":"grant-role","user":"{user}","role":"{role}"}}"#
+                        r#"{{"status":"ok","action":"create-user","user":"{}"}}"#,
+                        json_escape(username)
                     )
                 })
                 .map_err(|e| e.to_string())
         }
-        ["grant", role, priv_str, scope_str] => {
+        UserAction::CreateRole { role } => auth
+            .create_role(role.clone())
+            .map(|_| {
+                format!(
+                    r#"{{"status":"ok","action":"create-role","role":"{}"}}"#,
+                    json_escape(role)
+                )
+            })
+            .map_err(|e| e.to_string()),
+        UserAction::GrantRole { username, role } => {
+            // H6: a role for a missing user must fail loudly (spec stderr + exit 1).
+            if !auth.user_exists(username) {
+                eprintln!("user not found: {username}");
+                process::exit(1);
+            }
+            auth.grant_role(username, role)
+                .map(|_| {
+                    format!(
+                        r#"{{"status":"ok","action":"grant-role","user":"{}","role":"{}"}}"#,
+                        json_escape(username),
+                        json_escape(role)
+                    )
+                })
+                .map_err(|e| e.to_string())
+        }
+        UserAction::Grant {
+            role,
+            privilege: priv_str,
+            scope: scope_str,
+        } => {
             let privilege = match parse_privilege(priv_str) {
                 Ok(p) => p,
                 Err(e) => {
@@ -190,15 +234,95 @@ fn run_user_cli(data_dir: &Path, pos: &[String]) {
             auth.grant_rule(role, AclRule { scope, privilege })
                 .map(|_| {
                     format!(
-                        r#"{{"status":"ok","action":"grant","role":"{role}","privilege":"{priv_str}","scope":"{scope_str}"}}"#
+                        r#"{{"status":"ok","action":"grant","role":"{}","privilege":"{}","scope":"{}"}}"#,
+                        json_escape(role),
+                        json_escape(priv_str),
+                        json_escape(scope_str)
                     )
                 })
                 .map_err(|e| e.to_string())
         }
-        _ => Err(
-            "Usage: rexdb-server user [--data-dir <dir>] <create-user <u p> | create-role <r> | grant-role <u r> | grant <r> <read|write|delete|admin> <global|path:...|table:...|tag:tbl:k=v>>"
-                .to_string(),
-        ),
+        UserAction::ListUsers => {
+            let users = auth.list_users();
+            let items: Vec<String> = users
+                .iter()
+                .map(|u| {
+                    let roles: Vec<String> = u
+                        .roles
+                        .iter()
+                        .map(|r| format!(r#""{}""#, json_escape(r)))
+                        .collect();
+                    let status_str = if u.disabled { "disabled" } else { "enabled" };
+                    format!(
+                        r#"{{"username":"{}","roles":[{}],"disabled":{},"status":"{}"}}"#,
+                        json_escape(&u.username),
+                        roles.join(","),
+                        u.disabled,
+                        status_str
+                    )
+                })
+                .collect();
+            Ok(format!(
+                r#"{{"status":"ok","action":"list-users","users":[{}]}}"#,
+                items.join(",")
+            ))
+        }
+        UserAction::DisableUser { username } => {
+            let Some(summary) = auth.get_user_summary(username) else {
+                eprintln!("user not found: {username}");
+                process::exit(1);
+            };
+            if summary.disabled {
+                Ok(format!(
+                    r#"{{"status":"ok","action":"disable-user","user":"{}","disabled":true,"already_disabled":true}}"#,
+                    json_escape(username)
+                ))
+            } else {
+                auth.set_user_disabled(username, true)
+                    .map(|_| {
+                        format!(
+                            r#"{{"status":"ok","action":"disable-user","user":"{}","disabled":true,"already_disabled":false}}"#,
+                            json_escape(username)
+                        )
+                    })
+                    .map_err(|e| e.to_string())
+            }
+        }
+        UserAction::EnableUser { username } => {
+            let Some(summary) = auth.get_user_summary(username) else {
+                eprintln!("user not found: {username}");
+                process::exit(1);
+            };
+            if !summary.disabled {
+                Ok(format!(
+                    r#"{{"status":"ok","action":"enable-user","user":"{}","disabled":false,"already_enabled":true}}"#,
+                    json_escape(username)
+                ))
+            } else {
+                auth.set_user_disabled(username, false)
+                    .map(|_| {
+                        format!(
+                            r#"{{"status":"ok","action":"enable-user","user":"{}","disabled":false,"already_enabled":false}}"#,
+                            json_escape(username)
+                        )
+                    })
+                    .map_err(|e| e.to_string())
+            }
+        }
+        UserAction::ChangePassword { username, password } => {
+            if !auth.user_exists(username) {
+                eprintln!("user not found: {username}");
+                process::exit(1);
+            }
+            auth.change_password(username, password)
+                .map(|_| {
+                    format!(
+                        r#"{{"status":"ok","action":"change-password","user":"{}"}}"#,
+                        json_escape(username)
+                    )
+                })
+                .map_err(|e| e.to_string())
+        }
     };
 
     match res {
@@ -232,8 +356,15 @@ fn main() {
             run_repair(&data_dir);
             return;
         }
-        CliCommand::User { data_dir, pos } => {
-            run_user_cli(&data_dir, &pos);
+        CliCommand::Restore {
+            backup_dir,
+            data_dir,
+        } => {
+            run_restore(&backup_dir, &data_dir);
+            return;
+        }
+        CliCommand::User { data_dir, action } => {
+            run_user_cli(&data_dir, &action);
             return;
         }
         CliCommand::Serve(a) => a,

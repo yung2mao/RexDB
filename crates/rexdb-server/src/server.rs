@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError};
+use rexdb_common::{ColumnSchema, DataType, MemoryPoolKind, Result, RexError, WatermarkLevel};
 use rexdb_file::ColumnData;
 use rexdb_query::{QueryEngine, QueryResult};
 use rexdb_schema::{AuthSession, AuthStore, Privilege};
@@ -14,7 +14,7 @@ use rexdb_storage::{CompactionStats, RexEngine};
 
 use crate::http::{
     json_escape, read_http_request, write_http_html_ka, write_http_json, write_http_json_ka,
-    HttpRequest,
+    write_http_text_ka, HttpRequest,
 };
 use crate::ilp::{parse_ilp_batch_lenient, IlpLine, IlpValue};
 
@@ -244,7 +244,8 @@ fn classify_request(req: &HttpRequest) -> RequestCategory {
         ("POST", "/api/v1/admin/flush")
         | ("POST", "/api/v1/admin/compact")
         | ("POST", "/api/v1/admin/verify")
-        | ("POST", "/api/v1/admin/ttl") => RequestCategory::Admin,
+        | ("POST", "/api/v1/admin/ttl")
+        | ("POST", "/api/v1/admin/backup") => RequestCategory::Admin,
         ("POST", "/api/v1/query") => classify_sql(&req.body),
         _ => RequestCategory::Other,
     }
@@ -732,6 +733,27 @@ fn handle_single_request(
                 ),
             }
         }
+        ("GET", "/metrics") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
+                }
+            }
+            let body = build_metrics_prometheus(engine, telemetry, counters);
+            let ok = write_http_text_ka(
+                stream,
+                200,
+                "OK",
+                PROMETHEUS_CONTENT_TYPE,
+                &body,
+                keep_alive,
+            )
+            .is_ok();
+            counters.record(category, !ok);
+            return ok;
+        }
         ("GET", "/api/v1/metrics") => {
             if let Some(sess) = session_opt.as_ref() {
                 if let Err(e) = auth.authorize(sess, Privilege::Read, "*") {
@@ -740,7 +762,34 @@ fn handle_single_request(
                     return ok;
                 }
             }
-            (200, "OK", build_metrics_json(engine, telemetry, counters))
+            match req.query_param("format") {
+                None => (200, "OK", build_metrics_json(engine, telemetry, counters)),
+                Some(f) if f.eq_ignore_ascii_case("json") => {
+                    (200, "OK", build_metrics_json(engine, telemetry, counters))
+                }
+                Some(f) if f.eq_ignore_ascii_case("prometheus") => {
+                    let body = build_metrics_prometheus(engine, telemetry, counters);
+                    let ok = write_http_text_ka(
+                        stream,
+                        200,
+                        "OK",
+                        PROMETHEUS_CONTENT_TYPE,
+                        &body,
+                        keep_alive,
+                    )
+                    .is_ok();
+                    counters.record(category, !ok);
+                    return ok;
+                }
+                Some(other) => (
+                    400,
+                    "Bad Request",
+                    format!(
+                        r#"{{"error":"Unsupported metrics format '{}' (expected json or prometheus)"}}"#,
+                        json_escape(other)
+                    ),
+                ),
+            }
         }
         ("GET", "/api/v1/schema") => {
             if let Some(sess) = session_opt.as_ref() {
@@ -817,6 +866,16 @@ fn handle_single_request(
             }
             handle_admin_ttl(&req.body, &req.query, engine)
         }
+        ("POST", "/api/v1/admin/backup") => {
+            if let Some(sess) = session_opt.as_ref() {
+                if let Err(e) = auth.authorize(sess, Privilege::Admin, "*") {
+                    let ok = send_err(stream, 403, "Forbidden", &e.to_string(), keep_alive);
+                    counters.record(category, !ok);
+                    return ok;
+                }
+            }
+            handle_admin_backup(&req.body, engine, auth)
+        }
         _ => (404, "Not Found", r#"{"error":"Route not found"}"#.to_string()),
     };
 
@@ -824,6 +883,68 @@ fn handle_single_request(
     // H10: 5xx is a failed request; a dropped connection counts as failed too.
     counters.record(category, status >= 500 || !ok);
     ok
+}
+
+fn handle_admin_backup(
+    body: &str,
+    engine: &RexEngine,
+    auth: &AuthStore,
+) -> (u16, &'static str, String) {
+    let target_dir = match rexdb_storage::extract_json_string_field(body, "target_dir") {
+        Ok(Some(dir)) if !dir.trim().is_empty() => dir,
+        Ok(_) => {
+            return (
+                400,
+                "Bad Request",
+                r#"{"error":"Missing or empty 'target_dir' in JSON request body"}"#.into(),
+            );
+        }
+        Err(e) => {
+            return (
+                400,
+                "Bad Request",
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            );
+        }
+    };
+
+    let auth_bytes = match auth.snapshot_wal_bytes() {
+        Ok(b) => b,
+        Err(e) => {
+            return (
+                500,
+                "Internal Server Error",
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            );
+        }
+    };
+
+    match engine.hot_backup(std::path::Path::new(&target_dir), Some(&auth_bytes)) {
+        Ok(rep) => (
+            200,
+            "OK",
+            format!(
+                r#"{{"status":"ok","target_dir":"{}","files_copied":{},"total_bytes":{},"duration_ms":{}}}"#,
+                json_escape(&rep.target_dir),
+                rep.files_copied,
+                rep.total_bytes,
+                rep.duration_ms
+            ),
+        ),
+        Err(RexError::InvalidArgument(msg)) if msg.contains("target_dir_not_empty") => (
+            409,
+            "Conflict",
+            format!(r#"{{"error":"{}"}}"#, json_escape(&msg)),
+        ),
+        Err(e) => {
+            let (status, reason) = map_engine_error(&e);
+            (
+                status,
+                reason,
+                format!(r#"{{"error":"{}"}}"#, json_escape(&e.to_string())),
+            )
+        }
+    }
 }
 
 /// Applies TTL policy updates from the admin endpoint (H3).
@@ -985,6 +1106,118 @@ fn handle_admin_ttl(
             format!(r#"{{"status":"ok","updated":{},"reclaimed":false}}"#, updated),
         )
     }
+}
+
+const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+fn prom_escape_label_value(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn watermark_level_code(level: WatermarkLevel) -> u8 {
+    match level {
+        WatermarkLevel::Normal => 0,
+        WatermarkLevel::Warning75 => 1,
+        WatermarkLevel::Throttle90 => 2,
+        WatermarkLevel::CircuitBreak95 => 3,
+    }
+}
+
+/// Renders Prometheus text exposition format (0.0.4) with zero external crates.
+fn build_metrics_prometheus(
+    engine: &RexEngine,
+    telemetry: &CompactionTelemetry,
+    counters: &RequestCounters,
+) -> String {
+    use std::fmt::Write as _;
+
+    let pool = engine.memory_pool();
+    let mut out = String::with_capacity(1024);
+
+    out.push_str("# HELP rexdb_requests_total Cumulative HTTP requests handled by route category.\n");
+    out.push_str("# TYPE rexdb_requests_total counter\n");
+    for cat in RequestCategory::ALL {
+        let v = counters.total[cat.index()].load(Ordering::Relaxed);
+        let _ = writeln!(
+            out,
+            "rexdb_requests_total{{route=\"{}\"}} {v}",
+            prom_escape_label_value(cat.name())
+        );
+    }
+
+    out.push_str("# HELP rexdb_requests_failed_total Cumulative failed HTTP requests (5xx or write error) by route category.\n");
+    out.push_str("# TYPE rexdb_requests_failed_total counter\n");
+    for cat in RequestCategory::ALL {
+        let v = counters.failed[cat.index()].load(Ordering::Relaxed);
+        let _ = writeln!(
+            out,
+            "rexdb_requests_failed_total{{route=\"{}\"}} {v}",
+            prom_escape_label_value(cat.name())
+        );
+    }
+
+    out.push_str("# HELP rexdb_active_files Number of active .rxf data files in the current storage version.\n");
+    out.push_str("# TYPE rexdb_active_files gauge\n");
+    let _ = writeln!(out, "rexdb_active_files {}", engine.active_file_count());
+
+    out.push_str("# HELP rexdb_memory_used_bytes Current memory bytes reserved per internal memory pool.\n");
+    out.push_str("# TYPE rexdb_memory_used_bytes gauge\n");
+    for (label, kind) in [
+        ("write_buffer", MemoryPoolKind::WriteBuffer),
+        ("meta_index", MemoryPoolKind::MetaAndIndex),
+        ("query_exec", MemoryPoolKind::QueryExecution),
+        ("compaction", MemoryPoolKind::Compaction),
+    ] {
+        let _ = writeln!(
+            out,
+            "rexdb_memory_used_bytes{{pool=\"{}\"}} {}",
+            prom_escape_label_value(label),
+            pool.pool_used_bytes(kind)
+        );
+    }
+
+    out.push_str("# HELP rexdb_memory_watermark_level Current memory watermark level (0=Normal, 1=Warning75, 2=Throttle90, 3=CircuitBreak95).\n");
+    out.push_str("# TYPE rexdb_memory_watermark_level gauge\n");
+    let _ = writeln!(
+        out,
+        "rexdb_memory_watermark_level {}",
+        watermark_level_code(pool.watermark_level())
+    );
+
+    out.push_str("# HELP rexdb_compaction_total Total background compaction runs attempted.\n");
+    out.push_str("# TYPE rexdb_compaction_total counter\n");
+    let _ = writeln!(
+        out,
+        "rexdb_compaction_total {}",
+        telemetry.total.load(Ordering::Relaxed)
+    );
+
+    out.push_str("# HELP rexdb_compaction_failed_total Total background compaction runs that failed.\n");
+    out.push_str("# TYPE rexdb_compaction_failed_total counter\n");
+    let _ = writeln!(
+        out,
+        "rexdb_compaction_failed_total {}",
+        telemetry.failed_total.load(Ordering::Relaxed)
+    );
+
+    out.push_str("# HELP rexdb_compaction_last_duration_ms Duration of the most recent background compaction run in milliseconds.\n");
+    out.push_str("# TYPE rexdb_compaction_last_duration_ms gauge\n");
+    let _ = writeln!(
+        out,
+        "rexdb_compaction_last_duration_ms {}",
+        telemetry.last_duration_ms.load(Ordering::Relaxed)
+    );
+
+    out
 }
 
 fn build_metrics_json(
@@ -1495,7 +1728,98 @@ fn extract_sql_acl_target(sql: &str) -> Result<(Privilege, String)> {
     let after_from = cleaned[from_idx + 6..].trim_start();
     let target = scan_sql_target(after_from)
         .ok_or_else(|| RexError::InvalidArgument("SQL missing target device".into()))?;
+    // If the query uses table-model syntax `FROM <table> WHERE <tag>='val' ...`, resolve
+    // the ACL target to `tbl::<table>/<tag>=<val>...` so both Table and TenantTag ACLs match.
+    if !target.starts_with("tbl::") && !target.contains('.') && !target.contains('`') {
+        let rest = &after_from[target.len()..];
+        let rest_upper = rest.to_ascii_uppercase();
+        if let Some(where_idx) = rest_upper.find(" WHERE ") {
+            let where_body = &rest[where_idx + 7..];
+            let where_upper = where_body.to_ascii_uppercase();
+            let pred_slice = match where_upper.find(" GROUP BY ") {
+                Some(gb) => &where_body[..gb],
+                None => where_body,
+            };
+            let tags = extract_where_tag_pairs(pred_slice);
+            if !tags.is_empty() {
+                let mut resolved = format!("tbl::{target}");
+                for (k, v) in tags {
+                    resolved.push('/');
+                    resolved.push_str(&k);
+                    resolved.push('=');
+                    resolved.push_str(&v);
+                }
+                return Ok((priv_req, resolved));
+            }
+        }
+    }
     Ok((priv_req, target.to_string()))
+}
+
+fn extract_where_tag_pairs(where_clause: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for raw in where_clause.split(|c| c == '\n') {
+        let mut start = 0usize;
+        let bytes = raw.as_bytes();
+        let mut i = 0usize;
+        let mut quote: Option<u8> = None;
+        let mut segments = Vec::new();
+        while i < bytes.len() {
+            let b = bytes[i];
+            if let Some(q) = quote {
+                if b == q {
+                    quote = None;
+                }
+                i += 1;
+                continue;
+            }
+            if b == b'\'' || b == b'"' {
+                quote = Some(b);
+                i += 1;
+                continue;
+            }
+            if b.is_ascii_whitespace() {
+                let ws_start = i;
+                while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                if i + 3 <= bytes.len()
+                    && bytes[i..i + 3].eq_ignore_ascii_case(b"AND")
+                    && (i + 3 == bytes.len() || bytes[i + 3].is_ascii_whitespace())
+                {
+                    segments.push(&raw[start..ws_start]);
+                    i += 3;
+                    while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                        i += 1;
+                    }
+                    start = i;
+                    continue;
+                }
+                continue;
+            }
+            i += 1;
+        }
+        segments.push(&raw[start..]);
+        for seg in segments {
+            let p = seg.trim();
+            if p.len() >= 4 && p.as_bytes()[..4].eq_ignore_ascii_case(b"TIME") {
+                continue;
+            }
+            if let Some((k, v)) = p.split_once('=') {
+                let key = k.trim();
+                let val = v.trim();
+                if !key.is_empty()
+                    && !key.bytes().any(|b| b.is_ascii_whitespace())
+                    && val.len() >= 3
+                    && ((val.starts_with('\'') && val.ends_with('\''))
+                        || (val.starts_with('"') && val.ends_with('"')))
+                {
+                    out.push((key.to_string(), val[1..val.len() - 1].to_string()));
+                }
+            }
+        }
+    }
+    out
 }
 
 /// Lexes the device path that follows FROM (H5): whitespace inside backtick
@@ -1854,5 +2178,14 @@ mod tests {
 
         handle.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_a2_2_prometheus_label_escaping() {
+        assert_eq!(prom_escape_label_value("simple_route"), "simple_route");
+        assert_eq!(
+            prom_escape_label_value("a\\b\"c\nd"),
+            "a\\\\b\\\"c\\nd"
+        );
     }
 }

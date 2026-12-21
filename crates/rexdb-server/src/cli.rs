@@ -24,12 +24,48 @@ pub struct ServerArgs {
     pub global_ttl_ms: Option<i64>,
 }
 
+/// Validated `user` subcommand action.
+#[derive(Debug, PartialEq, Eq)]
+pub enum UserAction {
+    CreateUser {
+        username: String,
+        password: String,
+    },
+    CreateRole {
+        role: String,
+    },
+    GrantRole {
+        username: String,
+        role: String,
+    },
+    Grant {
+        role: String,
+        privilege: String,
+        scope: String,
+    },
+    ListUsers,
+    DisableUser {
+        username: String,
+    },
+    EnableUser {
+        username: String,
+    },
+    ChangePassword {
+        username: String,
+        password: String,
+    },
+}
+
 /// What `rexdb-server` was asked to do on the command line.
 #[derive(Debug, PartialEq)]
 pub enum CliCommand {
     Serve(ServerArgs),
     Repair { data_dir: PathBuf },
-    User { data_dir: PathBuf, pos: Vec<String> },
+    Restore {
+        backup_dir: PathBuf,
+        data_dir: PathBuf,
+    },
+    User { data_dir: PathBuf, action: UserAction },
     Help,
     Version,
 }
@@ -40,7 +76,15 @@ rexdb-server - energy-focused time-series storage server
 Usage:
   rexdb-server [OPTIONS]
   rexdb-server repair [--data-dir <dir>]
-  rexdb-server user [--data-dir <dir>] <create-user <u> <p> | create-role <r> | grant-role <u> <r> | grant <r> <priv> <scope>>
+  rexdb-server restore --backup-dir <dir> --data-dir <dir>
+  rexdb-server user [--data-dir <dir>] create-user <username> <password>
+  rexdb-server user [--data-dir <dir>] create-role <role>
+  rexdb-server user [--data-dir <dir>] grant-role <username> <role>
+  rexdb-server user [--data-dir <dir>] grant <role> <priv> <scope>
+  rexdb-server user list-users [--data-dir <dir>]
+  rexdb-server user disable-user [--data-dir <dir>] --username <name>
+  rexdb-server user enable-user [--data-dir <dir>] --username <name>
+  rexdb-server user change-password [--data-dir <dir>] --username <name> --password <new_pass>
 
 Server options:
   --config <path>                  Load a key=value config file first (default: none)
@@ -69,8 +113,190 @@ fn take_value<'a>(rest: &'a [String], i: &mut usize, arg: &str) -> Result<&'a st
     }
 }
 
-/// Strictly parses the arguments after a subcommand name: only `--data-dir <dir>`
-/// plus positional words are accepted.
+/// Strictly parses arguments for the `user` subcommand, supporting both positional
+/// forms (`create-user`, `create-role`, `grant-role`, `grant`) and flagged management
+/// subcommands (`list-users`, `disable-user`, `enable-user`, `change-password`).
+fn parse_user_subcommand(rest: &[String]) -> Result<(PathBuf, UserAction), String> {
+    let mut data_dir = PathBuf::from("./rexdb_data");
+    let mut username_flag: Option<String> = None;
+    let mut password_flag: Option<String> = None;
+    let mut pos: Vec<String> = Vec::new();
+    let mut i = 0usize;
+
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if arg.starts_with("--") && arg.contains('=') {
+            return Err(format!(
+                "unsupported 'key=value' form '{arg}'; pass the value as a separate argument"
+            ));
+        }
+        match arg {
+            "--data-dir" => data_dir = PathBuf::from(take_value(rest, &mut i, arg)?),
+            "--username" => username_flag = Some(take_value(rest, &mut i, arg)?.to_string()),
+            "--password" => password_flag = Some(take_value(rest, &mut i, arg)?.to_string()),
+            other if other.starts_with("--") => {
+                return Err(format!("unrecognized option '{other}' for 'user'"));
+            }
+            _ => {
+                pos.push(rest[i].clone());
+                i += 1;
+            }
+        }
+    }
+
+    let Some(sub) = pos.first().map(|s| s.as_str()) else {
+        return Err("missing 'user' subcommand (expected list-users | disable-user | enable-user | change-password | create-user | create-role | grant-role | grant)".into());
+    };
+    let tail = &pos[1..];
+
+    let action = match sub {
+        "list-users" => {
+            if username_flag.is_some() || password_flag.is_some() || !tail.is_empty() {
+                return Err("user list-users accepts no extra arguments beyond --data-dir".into());
+            }
+            UserAction::ListUsers
+        }
+        "disable-user" => {
+            if password_flag.is_some() {
+                return Err("unrecognized option '--password' for 'user disable-user'".into());
+            }
+            let username = match (username_flag, tail) {
+                (Some(u), []) => u,
+                (None, [u]) => u.clone(),
+                _ => {
+                    return Err(
+                        "user disable-user requires --username <name>".into(),
+                    );
+                }
+            };
+            if username.is_empty() {
+                return Err("username cannot be empty".into());
+            }
+            UserAction::DisableUser { username }
+        }
+        "enable-user" => {
+            if password_flag.is_some() {
+                return Err("unrecognized option '--password' for 'user enable-user'".into());
+            }
+            let username = match (username_flag, tail) {
+                (Some(u), []) => u,
+                (None, [u]) => u.clone(),
+                _ => {
+                    return Err(
+                        "user enable-user requires --username <name>".into(),
+                    );
+                }
+            };
+            if username.is_empty() {
+                return Err("username cannot be empty".into());
+            }
+            UserAction::EnableUser { username }
+        }
+        "change-password" => {
+            let (username, password) = match (username_flag, password_flag, tail) {
+                (Some(u), Some(p), []) => (u, p),
+                (None, None, [u, p]) => (u.clone(), p.clone()),
+                _ => {
+                    return Err(
+                        "user change-password requires --username <name> --password <new_pass>"
+                            .into(),
+                    );
+                }
+            };
+            if username.is_empty() {
+                return Err("username cannot be empty".into());
+            }
+            if password.is_empty() {
+                return Err("password cannot be empty".into());
+            }
+            UserAction::ChangePassword { username, password }
+        }
+        "create-user" => {
+            let (username, password) = match (username_flag, password_flag, tail) {
+                (Some(u), Some(p), []) => (u, p),
+                (None, None, [u, p]) => (u.clone(), p.clone()),
+                _ => return Err("user create-user requires <username> <password>".into()),
+            };
+            if username.is_empty() {
+                return Err("username cannot be empty".into());
+            }
+            if password.is_empty() {
+                return Err("password cannot be empty".into());
+            }
+            UserAction::CreateUser { username, password }
+        }
+        "create-role" => {
+            if username_flag.is_some() || password_flag.is_some() || tail.len() != 1 {
+                return Err("user create-role requires <role>".into());
+            }
+            UserAction::CreateRole {
+                role: tail[0].clone(),
+            }
+        }
+        "grant-role" => {
+            if username_flag.is_some() || password_flag.is_some() || tail.len() != 2 {
+                return Err("user grant-role requires <username> <role>".into());
+            }
+            UserAction::GrantRole {
+                username: tail[0].clone(),
+                role: tail[1].clone(),
+            }
+        }
+        "grant" => {
+            if username_flag.is_some() || password_flag.is_some() || tail.len() != 3 {
+                return Err("user grant requires <role> <privilege> <scope>".into());
+            }
+            UserAction::Grant {
+                role: tail[0].clone(),
+                privilege: tail[1].clone(),
+                scope: tail[2].clone(),
+            }
+        }
+        other => return Err(format!("unrecognized user subcommand '{other}'")),
+    };
+
+    Ok((data_dir, action))
+}
+fn parse_restore_subcommand(rest: &[String]) -> Result<(PathBuf, PathBuf), String> {
+    let mut backup_dir: Option<PathBuf> = None;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut i = 0usize;
+    while i < rest.len() {
+        let arg = rest[i].as_str();
+        if arg.starts_with("--") && arg.contains('=') {
+            return Err(format!(
+                "unsupported 'key=value' form '{arg}'; pass the value as a separate argument"
+            ));
+        }
+        match arg {
+            "--backup-dir" => {
+                let v = take_value(rest, &mut i, arg)?;
+                if v.trim().is_empty() {
+                    return Err("'--backup-dir' cannot be empty".into());
+                }
+                backup_dir = Some(PathBuf::from(v));
+            }
+            "--data-dir" => {
+                let v = take_value(rest, &mut i, arg)?;
+                if v.trim().is_empty() {
+                    return Err("'--data-dir' cannot be empty".into());
+                }
+                data_dir = Some(PathBuf::from(v));
+            }
+            other if other.starts_with("--") => {
+                return Err(format!("unrecognized option '{other}' for 'restore'"));
+            }
+            other => {
+                return Err(format!("unrecognized argument '{other}' for 'restore'"));
+            }
+        }
+    }
+    let backup_dir =
+        backup_dir.ok_or_else(|| "restore requires '--backup-dir <dir>'".to_string())?;
+    let data_dir = data_dir.ok_or_else(|| "restore requires '--data-dir <dir>'".to_string())?;
+    Ok((backup_dir, data_dir))
+}
+
 fn parse_subcommand(name: &str, rest: &[String]) -> Result<(PathBuf, Vec<String>), String> {
     let mut data_dir = PathBuf::from("./rexdb_data");
     let mut pos: Vec<String> = Vec::new();
@@ -171,9 +397,16 @@ pub fn parse_cli(args: &[String]) -> Result<CliCommand, String> {
             }
             Ok(CliCommand::Repair { data_dir })
         }
+        Some("restore") => {
+            let (backup_dir, data_dir) = parse_restore_subcommand(&rest[1..])?;
+            Ok(CliCommand::Restore {
+                backup_dir,
+                data_dir,
+            })
+        }
         Some("user") => {
-            let (data_dir, pos) = parse_subcommand("user", &rest[1..])?;
-            Ok(CliCommand::User { data_dir, pos })
+            let (data_dir, action) = parse_user_subcommand(&rest[1..])?;
+            Ok(CliCommand::User { data_dir, action })
         }
         Some(arg) if arg.starts_with("--") => parse_server_args(rest).map(CliCommand::Serve),
         Some(other) => Err(format!("unrecognized argument '{other}'")),
@@ -298,9 +531,94 @@ mod tests {
             cmd,
             CliCommand::User {
                 data_dir: PathBuf::from("d2"),
-                pos: vec!["create-user".into(), "u".into(), "p".into()]
+                action: UserAction::CreateUser {
+                    username: "u".into(),
+                    password: "p".into(),
+                },
             }
         );
+
+        let cmd = parse_cli(&args(&["user", "list-users", "--data-dir", "d2"])).unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::User {
+                data_dir: PathBuf::from("d2"),
+                action: UserAction::ListUsers,
+            }
+        );
+
+        let cmd = parse_cli(&args(&[
+            "user",
+            "disable-user",
+            "--data-dir",
+            "d2",
+            "--username",
+            "alice",
+        ]))
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::User {
+                data_dir: PathBuf::from("d2"),
+                action: UserAction::DisableUser {
+                    username: "alice".into(),
+                },
+            }
+        );
+
+        let cmd = parse_cli(&args(&[
+            "user",
+            "enable-user",
+            "--data-dir",
+            "d2",
+            "--username",
+            "alice",
+        ]))
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::User {
+                data_dir: PathBuf::from("d2"),
+                action: UserAction::EnableUser {
+                    username: "alice".into(),
+                },
+            }
+        );
+
+        let cmd = parse_cli(&args(&[
+            "user",
+            "change-password",
+            "--data-dir",
+            "d2",
+            "--username",
+            "alice",
+            "--password",
+            "newpw",
+        ]))
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::User {
+                data_dir: PathBuf::from("d2"),
+                action: UserAction::ChangePassword {
+                    username: "alice".into(),
+                    password: "newpw".into(),
+                },
+            }
+        );
+
+        // Empty password on change-password must fail CLI parsing (exit 2)
+        assert!(parse_cli(&args(&[
+            "user",
+            "change-password",
+            "--data-dir",
+            "d2",
+            "--username",
+            "alice",
+            "--password",
+            "",
+        ]))
+        .is_err());
 
         let cmd = parse_cli(&args(&[])).unwrap();
         assert_eq!(cmd, CliCommand::Serve(ServerArgs::default()));
@@ -308,6 +626,26 @@ mod tests {
         // Unknown option inside a subcommand is rejected.
         assert!(parse_cli(&args(&["repair", "--bogus"])).is_err());
         assert!(parse_cli(&args(&["user", "--bogus", "create-user"])).is_err());
+
+        // Restore subcommand parsing
+        let cmd = parse_cli(&args(&[
+            "restore",
+            "--backup-dir",
+            "/tmp/bkp",
+            "--data-dir",
+            "/tmp/restored",
+        ]))
+        .unwrap();
+        assert_eq!(
+            cmd,
+            CliCommand::Restore {
+                backup_dir: PathBuf::from("/tmp/bkp"),
+                data_dir: PathBuf::from("/tmp/restored"),
+            }
+        );
+        assert!(parse_cli(&args(&["restore", "--backup-dir", "/tmp/bkp"])).is_err());
+        assert!(parse_cli(&args(&["restore", "--data-dir", "/tmp/restored"])).is_err());
+        assert!(parse_cli(&args(&["restore", "--bogus", "x"])).is_err());
     }
 
     #[test]

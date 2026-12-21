@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rexdb_common::{Result, RexError};
@@ -11,6 +12,7 @@ const REC_GRANT_RULE: u8 = 2;
 const REC_CREATE_USER: u8 = 3;
 const REC_GRANT_ROLE: u8 = 4;
 const REC_SET_USER_DISABLED: u8 = 5;
+const REC_CHANGE_PASSWORD: u8 = 6;
 
 /// Access privilege levels enforced by `AuthStore`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -101,6 +103,14 @@ pub struct UserRecord {
     pub disabled: bool,
 }
 
+/// Safe public user view containing only username, roles, and disabled flag (never hash or salt).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserSummary {
+    pub username: String,
+    pub roles: Vec<String>,
+    pub disabled: bool,
+}
+
 /// Authenticated user session passed into `AuthStore::authorize`.
 #[derive(Debug, Clone)]
 pub struct AuthSession {
@@ -117,7 +127,9 @@ struct AuthSnapshot {
 
 /// Persistent RBAC + Path/Table/Tenant-Tag ACL store backed by CRC32-protected `auth.wal`.
 pub struct AuthStore {
+    wal_path: PathBuf,
     wal_file: std::sync::Mutex<File>,
+    synced_wal_len: AtomicU64,
     snapshot: RwLock<Arc<AuthSnapshot>>,
     /// Bounded fast-path cache mapping `(username, stored_password_hash) -> sha256(salt:password)`
     /// so repeated HTTP Basic Auth requests avoid re-running PBKDF2 on every packet while
@@ -131,43 +143,7 @@ impl AuthStore {
         fs::create_dir_all(dir)?;
         let wal_path = dir.join("auth.wal");
 
-        let mut snap = AuthSnapshot::default();
-        if wal_path.exists() {
-            let mut raw = Vec::new();
-            File::open(&wal_path)?.read_to_end(&mut raw)?;
-            let mut pos = 0usize;
-            let mut valid_end = 0usize;
-
-            while pos + 9 <= raw.len() {
-                let len = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
-                let expected_crc = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
-                let kind = raw[pos + 8];
-                let rec_end = pos + 9 + len;
-                if rec_end > raw.len() {
-                    break;
-                }
-                let payload = &raw[pos + 9..rec_end];
-                let actual_crc = crc32fast::hash(payload);
-                if expected_crc != actual_crc {
-                    if rec_end == raw.len() {
-                        break;
-                    }
-                    return Err(RexError::ChecksumMismatch {
-                        expected: expected_crc,
-                        actual: actual_crc,
-                    });
-                }
-                apply_auth_record(&mut snap, kind, payload)?;
-                pos = rec_end;
-                valid_end = pos;
-            }
-
-            if valid_end < raw.len() {
-                let f = OpenOptions::new().write(true).open(&wal_path)?;
-                f.set_len(valid_end as u64)?;
-                f.sync_all()?;
-            }
-        }
+        let (snap, valid_end) = replay_auth_wal(&wal_path, true)?;
 
         #[cfg(unix)]
         let created_new = !wal_path.exists();
@@ -184,10 +160,49 @@ impl AuthStore {
         }
 
         Ok(Self {
+            wal_path,
             wal_file: std::sync::Mutex::new(file),
+            synced_wal_len: AtomicU64::new(valid_end as u64),
             snapshot: RwLock::new(Arc::new(snap)),
             verified_cache: RwLock::new(HashMap::new()),
         })
+    }
+
+    /// Detects external appends to `auth.wal` (e.g. from `rexdb-server user disable-user`
+    /// or `change-password` CLI invoked while the server is running), reloads the snapshot,
+    /// and immediately clears `verified_cache` so revoked/changed credentials cannot bypass auth.
+    fn reload_if_changed_on_disk(&self) {
+        let Ok(meta) = fs::metadata(&self.wal_path) else {
+            return;
+        };
+        let disk_len = meta.len();
+        if disk_len == self.synced_wal_len.load(Ordering::Acquire) {
+            return;
+        }
+        let _wal_guard = self.wal_file.lock().unwrap();
+        let Ok(meta2) = fs::metadata(&self.wal_path) else {
+            return;
+        };
+        let disk_len2 = meta2.len();
+        if disk_len2 == self.synced_wal_len.load(Ordering::Acquire) {
+            return;
+        }
+        if let Ok((fresh_snap, valid_end)) = replay_auth_wal(&self.wal_path, false) {
+            *self.snapshot.write().unwrap() = Arc::new(fresh_snap);
+            self.verified_cache.write().unwrap().clear();
+            self.synced_wal_len
+                .store(valid_end as u64, Ordering::Release);
+        }
+    }
+
+    /// Returns a consistent byte snapshot of `auth.wal` for online hot backups.
+    pub fn snapshot_wal_bytes(&self) -> Result<Vec<u8>> {
+        self.reload_if_changed_on_disk();
+        let _wal_guard = self.wal_file.lock().unwrap();
+        if !self.wal_path.exists() {
+            return Ok(Vec::new());
+        }
+        Ok(fs::read(&self.wal_path)?)
     }
 
     pub fn create_role(&self, name: impl Into<String>) -> Result<()> {
@@ -266,21 +281,97 @@ impl AuthStore {
             .contains_key(username)
     }
 
+    /// Lists all users (username, roles, disabled flag) sorted by username.
+    /// Never exposes password hashes or salts.
+    pub fn list_users(&self) -> Vec<UserSummary> {
+        self.reload_if_changed_on_disk();
+        let snap = self.snapshot.read().unwrap();
+        let mut out: Vec<UserSummary> = snap
+            .users
+            .values()
+            .map(|u| UserSummary {
+                username: u.username.clone(),
+                roles: u.roles.clone(),
+                disabled: u.disabled,
+            })
+            .collect();
+        out.sort_by(|a, b| a.username.cmp(&b.username));
+        out
+    }
+
+    /// Returns a safe `UserSummary` for a single user without password hash or salt.
+    pub fn get_user_summary(&self, username: &str) -> Option<UserSummary> {
+        self.reload_if_changed_on_disk();
+        let snap = self.snapshot.read().unwrap();
+        snap.users.get(username).map(|u| UserSummary {
+            username: u.username.clone(),
+            roles: u.roles.clone(),
+            disabled: u.disabled,
+        })
+    }
+
+    /// Evicts all cached password verification tokens for `username`.
+    pub fn invalidate_user_cache(&self, username: &str) {
+        let mut cache = self.verified_cache.write().unwrap();
+        cache.retain(|(u, _), _| u != username);
+    }
+
+    /// Returns `true` if `verified_cache` currently holds an entry for `username`.
+    pub fn verified_cache_contains(&self, username: &str) -> bool {
+        let cache = self.verified_cache.read().unwrap();
+        cache.keys().any(|(u, _)| u == username)
+    }
+
     pub fn set_user_disabled(&self, username: &str, disabled: bool) -> Result<()> {
+        self.reload_if_changed_on_disk();
+        if !self.snapshot.read().unwrap().users.contains_key(username) {
+            return Err(RexError::InvalidArgument(format!(
+                "user not found: {username}"
+            )));
+        }
         let mut payload = Vec::new();
         write_str(&mut payload, username);
         payload.push(if disabled { 1 } else { 0 });
-        self.append_and_apply(REC_SET_USER_DISABLED, &payload)
+        self.append_and_apply(REC_SET_USER_DISABLED, &payload)?;
+        self.invalidate_user_cache(username);
+        Ok(())
+    }
+
+    /// Updates a user's password with a fresh PBKDF2-HMAC-SHA256 salt & hash,
+    /// preserving roles and disabled status, and immediately invalidating `verified_cache`.
+    pub fn change_password(&self, username: &str, new_password: &str) -> Result<()> {
+        if new_password.is_empty() {
+            return Err(RexError::InvalidArgument(
+                "password cannot be empty".into(),
+            ));
+        }
+        self.reload_if_changed_on_disk();
+        if !self.snapshot.read().unwrap().users.contains_key(username) {
+            return Err(RexError::InvalidArgument(format!(
+                "user not found: {username}"
+            )));
+        }
+        let salt = generate_random_pbkdf2_salt();
+        let hash = hash_password(&salt, new_password);
+        let mut payload = Vec::new();
+        write_str(&mut payload, username);
+        write_str(&mut payload, &salt);
+        write_str(&mut payload, &hash);
+        self.append_and_apply(REC_CHANGE_PASSWORD, &payload)?;
+        self.invalidate_user_cache(username);
+        Ok(())
     }
 
     /// Authenticates `username` + `password` against the lock-free `Arc<AuthSnapshot>`.
     pub fn authenticate(&self, username: &str, password: &str) -> Result<AuthSession> {
+        self.reload_if_changed_on_disk();
         let snap = Arc::clone(&self.snapshot.read().unwrap());
         let user = snap
             .users
             .get(username)
             .ok_or_else(|| RexError::InvalidArgument("Invalid username or password".into()))?;
         if user.disabled {
+            self.invalidate_user_cache(username);
             return Err(RexError::InvalidArgument("User account is disabled".into()));
         }
         let cache_key = (user.username.clone(), user.password_hash.clone());
@@ -318,6 +409,7 @@ impl AuthStore {
         privilege: Privilege,
         target_path: &str,
     ) -> Result<()> {
+        self.reload_if_changed_on_disk();
         let snap = Arc::clone(&self.snapshot.read().unwrap());
         if let Some(u) = snap.users.get(&session.username) {
             if u.disabled {
@@ -356,6 +448,9 @@ impl AuthStore {
             f.write_all(&hdr)?;
             f.write_all(payload)?;
             f.sync_all()?;
+            if let Ok(meta) = f.metadata() {
+                self.synced_wal_len.store(meta.len(), Ordering::Release);
+            }
         }
 
         let mut guard = self.snapshot.write().unwrap();
@@ -364,6 +459,47 @@ impl AuthStore {
         *guard = Arc::new(next);
         Ok(())
     }
+}
+
+fn replay_auth_wal(wal_path: &Path, truncate_tail: bool) -> Result<(AuthSnapshot, usize)> {
+    let mut snap = AuthSnapshot::default();
+    let mut valid_end = 0usize;
+    if wal_path.exists() {
+        let mut raw = Vec::new();
+        File::open(wal_path)?.read_to_end(&mut raw)?;
+        let mut pos = 0usize;
+
+        while pos + 9 <= raw.len() {
+            let len = u32::from_le_bytes(raw[pos..pos + 4].try_into().unwrap()) as usize;
+            let expected_crc = u32::from_le_bytes(raw[pos + 4..pos + 8].try_into().unwrap());
+            let kind = raw[pos + 8];
+            let rec_end = pos + 9 + len;
+            if rec_end > raw.len() {
+                break;
+            }
+            let payload = &raw[pos + 9..rec_end];
+            let actual_crc = crc32fast::hash(payload);
+            if expected_crc != actual_crc {
+                if rec_end == raw.len() {
+                    break;
+                }
+                return Err(RexError::ChecksumMismatch {
+                    expected: expected_crc,
+                    actual: actual_crc,
+                });
+            }
+            apply_auth_record(&mut snap, kind, payload)?;
+            pos = rec_end;
+            valid_end = pos;
+        }
+
+        if truncate_tail && valid_end < raw.len() {
+            let f = OpenOptions::new().write(true).open(wal_path)?;
+            f.set_len(valid_end as u64)?;
+            f.sync_all()?;
+        }
+    }
+    Ok((snap, valid_end))
 }
 
 fn apply_auth_record(snap: &mut AuthSnapshot, kind: u8, payload: &[u8]) -> Result<()> {
@@ -440,6 +576,15 @@ fn apply_auth_record(snap: &mut AuthSnapshot, kind: u8, payload: &[u8]) -> Resul
             }
             if let Some(u) = snap.users.get_mut(&username) {
                 u.disabled = payload[pos] != 0;
+            }
+        }
+        REC_CHANGE_PASSWORD => {
+            let username = read_str(payload, &mut pos)?;
+            let salt = read_str(payload, &mut pos)?;
+            let password_hash = read_str(payload, &mut pos)?;
+            if let Some(u) = snap.users.get_mut(&username) {
+                u.salt = salt;
+                u.password_hash = password_hash;
             }
         }
         _ => return Err(RexError::InvalidFormat(format!("Unknown auth WAL kind {kind}"))),
@@ -803,6 +948,101 @@ mod tests {
             .unwrap_err()
             .to_string()
             .contains("user not found: ghost"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_a2_1_user_mgmt_list_disable_enable_change_password_and_cache_revocation() {
+        let dir = std::env::temp_dir().join("rexdb_a2_1_auth_mgmt");
+        let _ = fs::remove_dir_all(&dir);
+
+        let auth = AuthStore::open(&dir).unwrap();
+        auth.create_role("ops").unwrap();
+        auth.grant_rule(
+            "ops",
+            AclRule {
+                scope: AclScope::Global,
+                privilege: Privilege::Read,
+            },
+        )
+        .unwrap();
+        auth.create_user("bob", "pw1").unwrap();
+        auth.create_user("alice", "pwA").unwrap();
+        auth.grant_role("alice", "ops").unwrap();
+
+        // list_users sorted by username, never includes password hash or salt
+        let list = auth.list_users();
+        assert_eq!(list.len(), 2);
+        assert_eq!(list[0].username, "alice");
+        assert_eq!(list[0].roles, vec!["ops".to_string()]);
+        assert!(!list[0].disabled);
+        assert_eq!(list[1].username, "bob");
+        assert!(list[1].roles.is_empty());
+        assert!(!list[1].disabled);
+
+        // Authenticate alice -> populates verified_cache
+        let sess = auth.authenticate("alice", "pwA").unwrap();
+        assert!(auth.verified_cache_contains("alice"));
+        assert!(auth.authorize(&sess, Privilege::Read, "root.a").is_ok());
+
+        // Disable missing user -> Err
+        assert!(auth
+            .set_user_disabled("ghost", true)
+            .unwrap_err()
+            .to_string()
+            .contains("user not found: ghost"));
+
+        // Disable alice -> immediately evicts verified_cache and rejects auth & authorize
+        auth.set_user_disabled("alice", true).unwrap();
+        assert!(!auth.verified_cache_contains("alice"));
+        assert!(auth.authenticate("alice", "pwA").is_err());
+        assert!(auth.authorize(&sess, Privilege::Read, "root.a").is_err());
+        assert!(auth.get_user_summary("alice").unwrap().disabled);
+
+        // Enable alice -> succeeds again
+        auth.set_user_disabled("alice", false).unwrap();
+        let sess2 = auth.authenticate("alice", "pwA").unwrap();
+        assert!(auth.verified_cache_contains("alice"));
+        assert!(auth.authorize(&sess2, Privilege::Read, "root.a").is_ok());
+
+        // change_password validation: empty password & missing user rejected
+        assert!(auth
+            .change_password("alice", "")
+            .unwrap_err()
+            .to_string()
+            .contains("password cannot be empty"));
+        assert!(auth
+            .change_password("ghost", "newpw")
+            .unwrap_err()
+            .to_string()
+            .contains("user not found: ghost"));
+
+        // change_password rotates hash, evicts verified_cache, preserves roles
+        auth.change_password("alice", "pwA-new").unwrap();
+        assert!(!auth.verified_cache_contains("alice"));
+        assert!(auth.authenticate("alice", "pwA").is_err());
+        let sess3 = auth.authenticate("alice", "pwA-new").unwrap();
+        assert_eq!(sess3.roles, vec!["ops".to_string()]);
+        assert!(auth.verified_cache_contains("alice"));
+
+        // External process (second AuthStore on same data_dir) disables alice ->
+        // first AuthStore detects auth.wal change and rejects immediately!
+        let external_cli = AuthStore::open(&dir).unwrap();
+        external_cli.set_user_disabled("alice", true).unwrap();
+        assert!(auth.authenticate("alice", "pwA-new").is_err());
+        assert!(!auth.verified_cache_contains("alice"));
+
+        // Reopen from scratch verifies durability of change_password & disabled state
+        drop(auth);
+        drop(external_cli);
+        let reopened = AuthStore::open(&dir).unwrap();
+        assert!(reopened.get_user_summary("alice").unwrap().disabled);
+        assert!(reopened.authenticate("alice", "pwA-new").is_err());
+        reopened.set_user_disabled("alice", false).unwrap();
+        let sess4 = reopened.authenticate("alice", "pwA-new").unwrap();
+        assert_eq!(sess4.roles, vec!["ops".to_string()]);
+        assert!(reopened.authenticate("alice", "pwA").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }
